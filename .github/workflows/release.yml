@@ -444,9 +444,11 @@ jobs:
         run: |
           set -e
           if ldd /usr/bin/halo-tagsmith | grep 'not found'; then exit 1; fi
-          # Loaded at runtime (dlopen), so ldd doesn't list it.
-          ldconfig -p | grep -q libxkbcommon-x11.so.0 || { echo "missing libxkbcommon-x11" >&2; exit 1; }
-          ls /usr/share/applications/*tagsmith*.desktop
+          # Loaded at runtime (dlopen), so ldd doesn't list them.
+          for lib in libX11.so.6 libX11-xcb.so.1 libXcursor.so.1 libXi.so.6 libxkbcommon-x11.so.0 libwayland-client.so.0; do
+            ldconfig -p | grep -q "$lib" || { echo "missing $lib" >&2; exit 1; }
+          done
+          test -f /usr/share/applications/halo-tagsmith.desktop
 
       - name: Launch under Xvfb
         run: |
