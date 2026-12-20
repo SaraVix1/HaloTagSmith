@@ -13,6 +13,10 @@ A fast, native music and audiobook tag editor, from the same family as [Halo Mus
 - **Edits are written into the files.** Every change is saved in the file tags themselves, not only in a database.
 - **Cover art.** Swap covers per song or per album.
 
+## Cross-platform
+
+Windows, Linux and macOS, like Halo. Packages are planned for Windows (setup .exe and MSI), Linux (deb, AppImage, rpm) and macOS (dmg).
+
 ## Relationship with Halo
 
 Halo has a small built-in tag editor for a single song or a whole album. Tagsmith is the separate, full-featured editor. The two will link to each other, and Halo will offer an "Open in Halo Tagsmith" right-click option on songs.
@@ -20,6 +24,10 @@ Halo has a small built-in tag editor for a single song or a whole album. Tagsmit
 ## Tech
 
 Pure Rust with an Iced UI, to match Halo. The tagging code may later be shared with Halo as a small library.
+
+## Build and release pipeline
+
+The CI and release workflow will follow Halo's setup: CI checks on every change, preview and stable releases from GitHub Actions, and a version bump workflow.
 
 ## License
 
