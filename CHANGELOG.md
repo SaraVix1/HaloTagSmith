@@ -7,3 +7,4 @@ Add a line under the top heading (the version `dev` carries) with every change a
 ## 0.1.0
 
 - First preview: an empty Halo Tagsmith window, with installers for Windows, Linux and macOS.
+- Free software under the GPL-3.0-or-later license.
