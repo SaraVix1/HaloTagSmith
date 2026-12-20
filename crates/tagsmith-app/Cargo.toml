@@ -1,0 +1,57 @@
+[package]
+name = "halo-tagsmith"
+description = "Halo Tagsmith — a tag editor for music and audiobooks"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+default-run = "halo-tagsmith"
+
+[[bin]]
+name = "halo-tagsmith"
+path = "src/main.rs"
+
+[dependencies]
+iced = { version = "0.14" }
+
+# ── Installers (cargo-packager) ───────────────────────────────────────────────
+# `cargo install cargo-packager --locked`, then from the repo root:
+#   cargo build --release -p halo-tagsmith && cargo packager --release -p halo-tagsmith
+[package.metadata.packager]
+productName = "Halo Tagsmith"
+identifier = "com.saravix.halotagsmith"
+publisher = "Saravix"
+category = "Music"
+description = "A tag editor for music and audiobooks"
+binaries = [{ path = "halo-tagsmith", main = true }]
+icons = [
+    "assets/icons/32x32.png",
+    "assets/icons/128x128.png",
+    "assets/icons/256x256.png",
+    "assets/icons/512x512.png",
+    "assets/icons/icon.icns",
+    "assets/icons/icon.ico",
+]
+formats = ["nsis", "wix", "deb", "appimage", "dmg", "app"]
+
+# Targets Debian 12 and 13 (see Halo's pipeline). Keep on one line: CI reads it
+# to check every dependency resolves on both releases.
+[package.metadata.packager.deb]
+depends = ["libc6 (>= 2.36)", "libxkbcommon-x11-0"]
+
+[package.metadata.packager.nsis]
+installMode = "currentUser"
+
+# ── RPM (cargo-generate-rpm; cargo-packager has no rpm format) ────────────────
+[package.metadata.generate-rpm]
+name = "halo-tagsmith"
+summary = "Halo Tagsmith — a tag editor for music and audiobooks"
+license = "GPL-3.0-or-later"
+auto-req = "disabled"
+assets = [
+    { source = "target/release/halo-tagsmith", dest = "/usr/bin/halo-tagsmith", mode = "755" },
+    { source = "assets/icons/256x256.png", dest = "/usr/share/icons/hicolor/256x256/apps/halo-tagsmith.png", mode = "644" },
+]
+
+[package.metadata.generate-rpm.requires]
+"libxkbcommon-x11.so.0()(64bit)" = "*"

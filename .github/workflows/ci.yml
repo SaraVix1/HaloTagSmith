@@ -1,0 +1,170 @@
+name: CI
+
+# Runs on every PR into dev or main (the branches' rulesets require it to
+# pass), by hand from any branch (Run workflow), and from bump-version.yml,
+# which checks the version-bump commit before it lands on dev (`ref` input).
+# Pushes do not start it: other branches run it by hand when needed.
+on:
+  pull_request:
+    branches: [dev, main]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Branch, tag or SHA to check (default: the triggering ref)'
+        type: string
+        default: ''
+
+# A newer push to the same PR / branch cancels the run in progress.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ inputs.ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # main only takes stable work: PRs from dev, or hotfix/* branches for an
+  # urgent fix to a release. Every merge into main is a release, so the version
+  # it releases needs notes in CHANGELOG.md. Required by main's ruleset.
+  pr-source:
+    name: PR source
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Only dev or hotfix/* may merge into main
+        env:
+          HEAD: ${{ github.head_ref }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          if [[ "$SAME_REPO" == true && ( "$HEAD" == dev || "$HEAD" == hotfix/* ) ]]; then
+            echo "$HEAD -> main: ok"
+          else
+            echo "::error::PRs into main must come from dev or a hotfix/* branch of this repo, not $HEAD. Open the PR against dev instead."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v5
+
+      # A PR meant to merge with [skip release] (docs, CI) puts it in its PR
+      # title to skip this; if the merge title then lacks it, the Release
+      # workflow stops at the missing notes, before creating anything.
+      - name: Release notes in CHANGELOG.md
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if [[ "$TITLE" == *"[skip release]"* ]]; then
+            echo "PR title has [skip release]: no notes needed."
+            exit 0
+          fi
+          if ! out=$(python3 scripts/release-notes.py --check 2>&1); then
+            echo "::error::$out"
+            exit 1
+          fi
+          echo "$out"
+
+  # A reminder, never a failure: a PR into dev that doesn't touch CHANGELOG.md
+  # gets a warning (docs / CI-only PRs can ignore it). The notes are enforced
+  # on the dev -> main PR. Compares the commits with git: no extra token
+  # permission, because a job here that asks for more than `contents: read`
+  # makes every workflow calling ci.yml (Release -> Bump version) fail to start.
+  changelog-reminder:
+    name: CHANGELOG reminder
+    if: github.event_name == 'pull_request' && github.base_ref == 'dev'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      - env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if git diff --name-only "$BASE...$HEAD" | grep -qx CHANGELOG.md; then
+            echo "CHANGELOG.md is updated."
+          else
+            msg="CHANGELOG.md isn't touched. If users will notice this change, add (or edit) a one-line bullet under the top heading."
+            echo "::warning::$msg"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # Linux support targets Debian: the current release and the one before.
+  rust-linux:
+    name: Rust (${{ matrix.label }} — ${{ matrix.clippy && 'check, clippy, test' || 'check, test' }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: 'debian:bookworm', label: 'Debian 12', clippy: true }
+          - { image: 'debian:trixie', label: 'Debian 13', clippy: false }
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    steps:
+      # Before checkout, so checkout finds git (the image has none).
+      - name: Install Linux system dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libx11-dev
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+
+      # The .deb's Depends (crates/tagsmith-app/Cargo.toml, one line) must be
+      # installable on this release — catches renamed packages (t64 …).
+      - name: .deb dependencies resolve
+        run: |
+          deps=$(sed -n 's/^depends = \[\(.*\)\]$/\1/p' crates/tagsmith-app/Cargo.toml | sed 's/", "/, /g; s/"//g')
+          echo "Depends: $deps"
+          test -n "$deps"
+          apt-get satisfy -s "$deps"
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target'
+          key: ${{ matrix.image }}
+
+      - name: cargo check
+        run: cargo check --workspace --all-targets --locked
+
+      # Report-only for now: the codebase has pre-existing clippy warnings.
+      # Switch to `-- -D warnings` once they are cleaned up.
+      - name: cargo clippy
+        if: matrix.clippy
+        run: cargo clippy --workspace --all-targets --locked
+
+      - name: cargo test
+        run: cargo test --workspace --locked
+
+  rust-windows:
+    name: Rust (Windows — check)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target'
+
+      # Compiles the cfg(windows) paths that the Linux job never sees.
+      - name: cargo check
+        run: cargo check --workspace --all-targets --locked
