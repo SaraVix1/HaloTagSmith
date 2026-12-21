@@ -1,4 +1,4 @@
-//! Halo Tagsmith: a tag editor for music and audiobooks.
+//! Halo Tagsmith: a tag editor for music, audiobooks and videos.
 
 // No console window next to the app on Windows.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -18,9 +18,10 @@ fn main() -> iced::Result {
     // `halo-tagsmith <folder>` opens that folder.
     let folder = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     let boot = move || {
-        let app = App::new(settings::Settings::load());
+        let mut app = App::new(settings::Settings::load());
+        app.recover();
         let open = folder.clone().map(|f| std::path::absolute(&f).unwrap_or(f));
-        (app, open.map_or(iced::Task::none(), |f| iced::Task::done(Message::Open(f))))
+        (app, open.map_or(iced::Task::none(), |f| iced::Task::done(Message::Open(f, None))))
     };
     let mut a = iced::application(boot, App::update, view::view)
         .title(App::title)

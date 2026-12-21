@@ -8,6 +8,8 @@ mod dates;
 pub mod edit;
 pub mod folder;
 pub mod names;
+pub mod rename;
+pub mod video;
 pub mod watch;
 
 pub use halo_tags::{Field, Kind, Tags, Value};

@@ -7,12 +7,13 @@ use std::sync::Arc;
 use iced::keyboard::{self, Modifiers};
 use iced::widget::{image, text_editor};
 use iced::{mouse, window, Subscription, Task};
-use tagsmith_core::edit::{self, Change, Outcome, FRONT_COVER};
+use tagsmith_core::edit::{self, Change, Outcome, Saving, FRONT_COVER};
 use tagsmith_core::folder::{self, Entry, FieldOrder, Filters, Progress};
-use tagsmith_core::{names, watch, Field, Value};
+use tagsmith_core::video::{self, SaveMode, Track, TrackKind};
+use tagsmith_core::{names, rename, watch, Field, Value};
 
 use crate::form::{shared, Mode, Shared};
-use crate::settings::{covers_dir, Settings};
+use crate::settings::{covers_dir, journals_dir, Settings};
 use crate::theme;
 
 /// Undo steps kept.
@@ -24,8 +25,15 @@ const COVERS_COMPARED: usize = 40;
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    /// The start page: a type of files, or back to the choice of types.
+    Choose(Option<Mode>),
+    Home,
+    /// The list of folders over an open folder.
+    ShowFolders(bool),
+    Forget(Mode, PathBuf),
     PickFolder,
-    Open(PathBuf),
+    /// With no type given, it is the one most of the files are.
+    Open(PathBuf, Option<Mode>),
     Scanned(PathBuf, Result<Vec<Entry>, String>),
     FolderChanged,
     WatchFailed(String),
@@ -66,6 +74,17 @@ pub enum Message {
     RevertCover,
     WholeAlbum(bool),
     CoverLoaded(u64, Option<image::Handle>, bool),
+    EditTrack(u64, String),
+    SaveDirectly(bool),
+
+    // Renaming the files of a book.
+    OpenRename,
+    RenamePattern(String),
+    RenameNumber(usize, String),
+    RenameSkip(usize),
+    RenameScrolled(f32),
+    RenameFiles,
+    CloseRename,
 
     Save,
     Saved(Written, Outcome),
@@ -81,6 +100,7 @@ pub enum Message {
     CloseFailed,
     Modifiers(Modifiers),
     Dropped(PathBuf),
+    Escape,
     Tick,
     CloseWindow,
     Nothing,
@@ -110,6 +130,55 @@ pub struct Job {
     pub progress: Arc<Progress>,
 }
 
+/// The dialog for renaming files.
+#[derive(Debug, Clone, Default)]
+pub struct Renaming {
+    /// With the number as typed.
+    pub files: Vec<(PathBuf, String)>,
+    pub pattern: String,
+    /// Each file's new path; empty while the pattern is wrong.
+    pub to: Vec<Result<PathBuf, String>>,
+    pub error: Option<String>,
+    /// How many different books the files are from.
+    pub books: usize,
+    pub offset: f32,
+}
+
+impl Renaming {
+    fn numbered(&self) -> Vec<(PathBuf, Option<u32>)> {
+        // Chapter numbers have 16 bits in most tag formats.
+        self.files.iter().map(|(p, n)| (p.clone(), n.trim().parse::<u16>().ok().map(u32::from))).collect()
+    }
+
+    fn work_out(&mut self) {
+        self.error = rename::check(&self.pattern).err();
+        self.to = match self.error {
+            None => rename::plan(&self.numbered(), &self.pattern),
+            Some(_) => Vec::new(),
+        };
+    }
+
+    pub fn problems(&self) -> usize {
+        self.to.iter().filter(|t| t.is_err()).count()
+    }
+
+    pub fn ready(&self) -> bool {
+        self.error.is_none() && !self.files.is_empty() && self.problems() == 0
+    }
+
+    pub fn changes(&self) -> Vec<Change> {
+        let files = self.numbered().into_iter().zip(&self.to);
+        files
+            .filter_map(|((path, n), to)| {
+                let (n, to) = (n?, to.as_ref().ok()?.clone());
+                let title = Value::Text(Some(rename::name(&self.pattern, n)));
+                let fields = vec![(Field::Title, title), (Field::Track, Value::Number(Some(n)))];
+                Some(Change { path, fields, rename: Some(to), ..Default::default() })
+            })
+            .collect()
+    }
+}
+
 /// A column divider being dragged.
 #[derive(Debug, Clone)]
 pub struct Drag {
@@ -125,6 +194,11 @@ const MIN_COLUMN: f32 = 36.0;
 pub struct App {
     pub settings: Settings,
     pub folder: Option<PathBuf>,
+    /// The type chosen on the start page.
+    pub picked: Option<Mode>,
+    /// Opened without a type: choose it by the files.
+    guess: bool,
+    pub folders_open: bool,
     pub entries: Vec<Entry>,
     pub mode: Mode,
     pub modifiers: Modifiers,
@@ -164,6 +238,9 @@ pub struct App {
     cover_token: u64,
     pub cover_edit: Option<CoverEdit>,
     pub whole_album: bool,
+    /// New names of video tracks, by track number.
+    pub track_edits: BTreeMap<u64, String>,
+    pub renaming: Option<Renaming>,
 
     pub job: Option<Job>,
     rescan: bool,
@@ -174,6 +251,7 @@ pub struct App {
     pub note: Option<(String, bool)>,
     pub failed: Vec<(PathBuf, String)>,
     covers: PathBuf,
+    journals: PathBuf,
 }
 
 pub fn count(n: usize) -> String {
@@ -190,6 +268,9 @@ impl App {
         App {
             settings,
             folder: None,
+            picked: None,
+            guess: false,
+            folders_open: false,
             entries: Vec::new(),
             mode: Mode::Music,
             modifiers: Modifiers::default(),
@@ -220,6 +301,8 @@ impl App {
             cover_token: 0,
             cover_edit: None,
             whole_album: false,
+            track_edits: BTreeMap::new(),
+            renaming: None,
             job: None,
             rescan: false,
             after: None,
@@ -228,7 +311,32 @@ impl App {
             note: None,
             failed: Vec::new(),
             covers: covers_dir(),
+            journals: journals_dir(),
         }
+    }
+
+    /// At start: finish what a crash during a video save left behind.
+    pub fn recover(&mut self) {
+        let all = video::recover(&self.journals);
+        let bad = all.iter().find_map(|(p, r)| r.as_ref().err().map(|e| (p, e)));
+        self.note = match (bad, all.first()) {
+            (Some((p, e)), _) => {
+                Some((format!("Saving {} was cut off, and its old tags couldn't be put back: {e}", folder_name(p)), true))
+            }
+            (None, Some((p, _))) => Some((format!("Saving {} was cut off; its old tags are back.", folder_name(p)), false)),
+            _ => None,
+        };
+    }
+
+    /// A fresh state that keeps what belongs to the run, not the folder.
+    fn reset(&mut self) {
+        let settings = std::mem::take(&mut self.settings);
+        let (covers, journals) = (self.covers.clone(), self.journals.clone());
+        *self = App { covers, journals, modifiers: self.modifiers, ..App::new(settings) };
+    }
+
+    fn writing(&self) -> bool {
+        self.job.as_ref().is_some_and(|j| j.label != "Reading")
     }
 
     pub fn title(&self) -> String {
@@ -239,7 +347,7 @@ impl App {
     }
 
     pub fn dirty(&self) -> bool {
-        !self.edits.is_empty() || !self.row_edits.is_empty() || self.cover_edit.is_some()
+        !self.edits.is_empty() || !self.row_edits.is_empty() || self.cover_edit.is_some() || !self.track_edits.is_empty()
     }
 
     pub fn chosen(&self) -> Option<&BTreeSet<String>> {
@@ -252,16 +360,14 @@ impl App {
         let saved = match self.mode {
             Mode::Music => &self.settings.music_columns,
             Mode::Books => &self.settings.book_columns,
+            Mode::Video => &self.settings.video_columns,
         };
         let usable = saved.len() == columns.len() && saved.iter().all(|w| w.is_finite() && *w > 0.0);
         if usable { saved.clone() } else { columns.iter().map(|(_, w)| *w).collect() }
     }
 
     fn set_widths(&mut self, widths: Vec<f32>) {
-        match self.mode {
-            Mode::Music => self.settings.music_columns = widths,
-            Mode::Books => self.settings.book_columns = widths,
-        }
+        *self.settings.columns(self.mode) = widths;
     }
 
     /// The selected files, in table order.
@@ -269,8 +375,8 @@ impl App {
         self.shown.iter().map(|i| &self.entries[*i]).filter(|e| self.selected.contains(&e.path))
     }
 
-    pub fn books(&self) -> usize {
-        self.entries.iter().filter(|e| e.is_book()).count()
+    pub fn count_of(&self, m: Mode) -> usize {
+        self.entries.iter().filter(|e| m.has(e)).count()
     }
 
     // ── Update ────────────────────────────────────────────────────────────────
@@ -288,28 +394,50 @@ impl App {
             Message::Modifiers(m) => self.modifiers = m,
 
             // ── Folder ──
+            Message::Choose(m) => {
+                self.picked = m;
+                self.note = None;
+            }
+            Message::Home => {
+                if self.writing() {
+                    self.after = Some(Box::new(Message::Home));
+                    return Task::none();
+                }
+                self.reset();
+            }
+            Message::ShowFolders(on) => {
+                if self.folder.is_none() && self.picked.is_some() && on {
+                    return self.update(Message::PickFolder);
+                }
+                self.folders_open = on && self.folder.is_some();
+            }
+            Message::Forget(m, path) => {
+                self.settings.forget(m, &path);
+                self.settings.save();
+            }
             Message::PickFolder => {
-                let start = self.folder.clone().or_else(|| self.settings.recent.first().cloned());
+                let mode = if self.folder.is_some() { self.mode } else { self.picked.unwrap_or(self.mode) };
+                let start = self.folder.clone().or_else(|| self.settings.folders(mode).first().cloned());
                 return Task::perform(
                     async move {
-                        let mut d = rfd::AsyncFileDialog::new().set_title("Open a music or audiobook folder");
+                        let mut d = rfd::AsyncFileDialog::new().set_title(format!("Open a folder: {}", mode.name()));
                         if let Some(s) = start {
                             d = d.set_directory(s);
                         }
                         d.pick_folder().await.map(|f| f.path().to_path_buf())
                     },
-                    |f| f.map_or(Message::Nothing, Message::Open),
+                    move |f| f.map_or(Message::Nothing, |f| Message::Open(f, Some(mode))),
                 );
             }
-            Message::Open(path) => {
-                if self.job.as_ref().is_some_and(|j| j.label != "Reading") {
-                    self.after = Some(Box::new(Message::Open(path)));
+            Message::Open(path, mode) => {
+                if self.writing() {
+                    self.after = Some(Box::new(Message::Open(path, mode)));
                     return Task::none();
                 }
-                let settings = std::mem::take(&mut self.settings);
-                let covers = self.covers.clone();
-                let modifiers = self.modifiers;
-                *self = App { covers, modifiers, ..App::new(settings) };
+                self.reset();
+                self.set_mode(mode.unwrap_or(Mode::Music));
+                self.picked = mode;
+                self.guess = mode.is_none();
                 self.folder = Some(path);
                 return self.scan(false);
             }
@@ -323,20 +451,20 @@ impl App {
                     Ok(entries) => {
                         self.entries = entries;
                         if first {
-                            self.settings.opened(&root);
-                            self.settings.save();
-                            // A folder of only audiobooks opens as audiobooks.
-                            let books = self.books();
-                            if books > 0 && books == self.entries.len() {
-                                self.set_mode(Mode::Books);
+                            if self.guess {
+                                // (The last of equals wins: Music.)
+                                let most = Mode::ALL.into_iter().rev().max_by_key(|m| self.count_of(*m));
+                                self.set_mode(most.unwrap_or(Mode::Music));
                             }
+                            self.settings.opened(self.mode, &root);
+                            self.settings.save();
                         }
                     }
                     Err(e) => {
                         self.note = Some((e, true));
                         if first {
-                            self.settings.recent.retain(|r| *r != root);
-                            self.settings.save();
+                            // It stays in the list: its disk may just not be
+                            // plugged in.
                             self.folder = None;
                         }
                     }
@@ -348,6 +476,8 @@ impl App {
                 self.rescan = true;
                 return self.next_job();
             }
+            // (A folder that didn't open at all has its own message.)
+            Message::WatchFailed(_) if self.folder.is_none() => {}
             Message::WatchFailed(e) => {
                 self.note = Some((format!("Changes made outside Tagsmith won't show up by themselves: {e}"), true));
             }
@@ -533,7 +663,7 @@ impl App {
             Message::NumberRows => {
                 let paths: Vec<PathBuf> = self.targets().take(MAX_ROWS).map(|e| e.path.clone()).collect();
                 for (i, p) in paths.into_iter().enumerate() {
-                    self.edit_row(p, Field::Track, (i + 1).to_string());
+                    self.edit_row(p, self.mode.number(), (i + 1).to_string());
                 }
             }
             Message::ToggleMore => self.more = !self.more,
@@ -569,9 +699,82 @@ impl App {
                     self.covers_differ = differ;
                 }
             }
+            Message::EditTrack(id, name) => {
+                let old = self.tracks().and_then(|t| t.into_iter().find(|(t, _)| t.id == id)).and_then(|(_, n)| n);
+                // As with fields: typing the old name back, or emptying
+                // differing ones, is no edit.
+                match old.unwrap_or_default() == name {
+                    true => self.track_edits.remove(&id),
+                    false => self.track_edits.insert(id, name),
+                };
+            }
+            Message::SaveDirectly(on) => {
+                self.settings.video_direct = on;
+                self.settings.save();
+            }
+
+            // ── Renaming files ──
+            Message::OpenRename => {
+                let all = self.selected.is_empty();
+                let files: Vec<&Entry> =
+                    if all { self.shown.iter().map(|i| &self.entries[*i]).collect() } else { self.targets().collect() };
+                let Some(first) = files.first() else { return Task::none() };
+                let books = files.iter().map(|e| e.album_key()).collect::<HashSet<_>>().len();
+                let album = first.tags.album.clone();
+                let paths: Vec<PathBuf> = files.iter().map(|e| e.path.clone()).collect();
+                let numbers = rename::numbers(&paths);
+                let pattern = rename::suggest(&paths, album.as_deref());
+                let mut files: Vec<_> = paths.into_iter().zip(numbers).collect();
+                // In the order of the numbers; those without one first, to be
+                // noticed.
+                files.sort_by(|(a, m), (b, n)| (m, a).cmp(&(n, b)));
+                let files = files.into_iter().map(|(p, n)| (p, n.map(|n| n.to_string()).unwrap_or_default())).collect();
+                let mut r = Renaming { files, pattern, books, ..Default::default() };
+                r.work_out();
+                self.renaming = Some(r);
+            }
+            Message::RenamePattern(p) => {
+                if let Some(r) = &mut self.renaming {
+                    r.pattern = p;
+                    r.work_out();
+                }
+            }
+            Message::RenameNumber(i, n) => {
+                if let Some(r) = &mut self.renaming {
+                    if let Some(f) = r.files.get_mut(i) {
+                        f.1 = n;
+                    }
+                    r.work_out();
+                }
+            }
+            Message::RenameSkip(i) => {
+                if let Some(r) = self.renaming.as_mut().filter(|r| i < r.files.len()) {
+                    r.files.remove(i);
+                    r.work_out();
+                }
+            }
+            Message::RenameScrolled(y) => {
+                if let Some(r) = &mut self.renaming {
+                    r.offset = y;
+                }
+            }
+            Message::RenameFiles => {
+                let Some(r) = self.renaming.as_ref().filter(|r| r.ready()) else { return Task::none() };
+                let (changes, what) = (r.changes(), format!("Rename to {}", r.pattern.trim()));
+                if self.job.is_none() {
+                    self.renaming = None;
+                }
+                return self.write(changes, Written::Edit(what), Message::RenameFiles);
+            }
+            Message::CloseRename => self.renaming = None,
+            Message::Escape => {
+                self.renaming = None;
+                self.folders_open = false;
+            }
+
             Message::Dropped(path) => {
                 if path.is_dir() {
-                    return self.update(Message::Open(path));
+                    return self.update(Message::Open(path, None));
                 }
                 if self.selected.is_empty() {
                     return Task::none();
@@ -607,6 +810,14 @@ impl App {
             Message::Saved(written, outcome) => {
                 self.job = None;
                 let done = outcome.undo.len();
+                let mut renamed = 0;
+                for c in &outcome.undo {
+                    let Some(old) = &c.rename else { continue };
+                    renamed += 1;
+                    if self.selected.remove(old) {
+                        self.selected.insert(c.path.clone());
+                    }
+                }
                 let failed: HashSet<PathBuf> = outcome.failed.iter().map(|(p, _)| p.clone()).collect();
                 match written {
                     Written::Edit(what) => {
@@ -622,7 +833,8 @@ impl App {
                         } else {
                             self.after = None;
                         }
-                        self.note = Some((format!("Saved {}.", count(done)), false));
+                        let did = if renamed > 0 { "Renamed" } else { "Saved" };
+                        self.note = Some((format!("{did} {}.", count(done)), false));
                     }
                     Written::Undo(what, mut changes) => {
                         changes.retain(|c| failed.contains(&c.path));
@@ -660,7 +872,7 @@ impl App {
             Message::CloseFailed => self.failed.clear(),
             Message::CloseWindow => {
                 // Never quit in the middle of writing files.
-                if self.job.as_ref().is_some_and(|j| j.label != "Reading") {
+                if self.writing() {
                     self.after = Some(Box::new(Message::CloseWindow));
                     return Task::none();
                 }
@@ -730,9 +942,10 @@ impl App {
         let progress = Arc::new(Progress::default());
         let label = if matches!(written, Written::Undo(..)) { "Restoring" } else { "Saving" };
         self.job = Some(Job { label, quiet: false, progress: progress.clone() });
-        let covers = self.covers.clone();
+        let video = if self.settings.video_direct { SaveMode::Direct } else { SaveMode::Copy };
+        let saving = Saving { covers: self.covers.clone(), journals: self.journals.clone(), video };
         let paths: Vec<PathBuf> = changes.iter().map(|c| c.path.clone()).collect();
-        Task::perform(blocking(move || edit::apply(&changes, &covers, &progress)), move |r| {
+        Task::perform(blocking(move || edit::apply(&changes, &saving, &progress)), move |r| {
             let outcome = r.unwrap_or_else(|e| Outcome {
                 undo: Vec::new(),
                 failed: paths.iter().map(|p| (p.clone(), e.clone())).collect(),
@@ -750,12 +963,14 @@ impl App {
         let mut out: Vec<Change> = Vec::new();
         for e in self.targets() {
             let mut fields = common.clone();
-            for f in [Field::Track, Field::Title] {
+            for f in [self.mode.number(), Field::Title] {
                 if let Some(text) = self.row_edits.get(&(e.path.clone(), FieldOrder(f))) {
                     fields.push((f, names::from_text(f, text)?));
                 }
             }
-            out.push(Change { path: e.path.clone(), fields });
+            let has = |id: &u64| e.tracks.iter().any(|t| t.id == *id);
+            let tracks = self.track_edits.iter().filter(|(id, _)| has(id)).map(|(id, n)| (*id, n.trim().to_string())).collect();
+            out.push(Change { path: e.path.clone(), fields, tracks, rename: None });
         }
         if let Some(c) = &self.cover_edit {
             let pictures = match c {
@@ -766,17 +981,17 @@ impl App {
                 c.fields.push((Field::Cover, Value::Pictures(pictures.clone())));
             }
             for path in self.album_mates() {
-                out.push(Change { path, fields: vec![(Field::Cover, Value::Pictures(pictures.clone()))] });
+                out.push(Change { path, fields: vec![(Field::Cover, Value::Pictures(pictures.clone()))], ..Default::default() });
             }
         }
-        out.retain(|c| !c.fields.is_empty());
+        out.retain(|c| !c.fields.is_empty() || !c.tracks.is_empty());
         Ok(out)
     }
 
     /// The other files of the selected files' albums, when the cover is for the
     /// whole album.
     pub fn album_mates(&self) -> Vec<PathBuf> {
-        if !self.whole_album {
+        if !self.whole_album || self.mode == Mode::Video {
             return Vec::new();
         }
         let albums: HashSet<_> = self.targets().filter_map(Entry::album_key).collect();
@@ -793,7 +1008,7 @@ impl App {
         files
             .filter_map(|e| {
                 let v = names::rename(&e.tags, f, chosen, &self.rename_to)?;
-                Some(Change { path: e.path.clone(), fields: vec![(f, v)] })
+                Some(Change { path: e.path.clone(), fields: vec![(f, v)], ..Default::default() })
             })
             .collect()
     }
@@ -802,6 +1017,7 @@ impl App {
         self.edits.clear();
         self.row_edits.clear();
         self.cover_edit = None;
+        self.track_edits.clear();
         self.reset_description();
     }
 
@@ -818,7 +1034,7 @@ impl App {
     // ── What is shown ─────────────────────────────────────────────────────────
 
     fn in_mode(&self, e: &Entry) -> bool {
-        e.is_book() == (self.mode == Mode::Books)
+        self.mode.has(e)
     }
 
     fn refresh(&mut self) -> Task<Message> {
@@ -858,7 +1074,12 @@ impl App {
             shown.sort_by_cached_key(|i| {
                 let v = self.entries[*i].tags.get(f);
                 let text = names::to_text(&v).to_lowercase();
-                let n = if let Value::Number(Some(n)) = v { n } else { 0 };
+                let n = match v {
+                    Value::Number(n) => n.unwrap_or(0),
+                    // Its text can be "2.5", but is a whole number mostly.
+                    _ if f == Field::SeriesPart => text.parse().unwrap_or(0),
+                    _ => 0,
+                };
                 (text.is_empty() != down, n, text)
             });
             if down {
@@ -902,6 +1123,19 @@ impl App {
 
     pub fn shared(&self, f: Field) -> Shared {
         self.form.iter().find(|(g, _)| *g == f).map_or(Shared::Same(String::new()), |(_, s)| s.clone())
+    }
+
+    /// Audio and subtitle tracks of the selected videos with their name (`None`
+    /// = differs); `None` when the videos don't have the same tracks.
+    pub fn tracks(&self) -> Option<Vec<(&Track, Option<String>)>> {
+        let named = |e: &'_ Entry| -> Vec<(u64, TrackKind)> { e.tracks.iter().map(|t| (t.id, t.kind)).collect() };
+        let files: Vec<&Entry> = self.targets().collect();
+        let first = files.first()?;
+        if files.iter().any(|e| named(e) != named(first)) {
+            return None;
+        }
+        let list = first.tracks.iter().enumerate().filter(|(_, t)| matches!(t.kind, TrackKind::Audio | TrackKind::Subtitle));
+        Some(list.map(|(i, t)| (t, files.iter().all(|e| e.tracks[i].name == t.name).then(|| t.name.clone()))).collect())
     }
 
     /// The selection or its files changed: work out the form again.
@@ -949,12 +1183,15 @@ impl App {
             {
                 match c.as_str() {
                     "s" => Some(Message::Save),
-                    "o" => Some(Message::PickFolder),
+                    "o" => Some(Message::ShowFolders(true)),
                     // In a text field Ctrl+A selects its text.
                     "a" if status == iced::event::Status::Ignored => Some(Message::SelectAll),
                     _ => None,
                 }
             }
+            iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::Escape), ..
+            }) => Some(Message::Escape),
             iced::Event::Window(window::Event::FileDropped(p)) => Some(Message::Dropped(p)),
             _ => None,
         });
@@ -996,7 +1233,9 @@ fn watch_folder(folder: PathBuf) -> impl iced::futures::Stream<Item = Message> {
 fn moves_on(m: &Message) -> bool {
     matches!(
         m,
-        Message::Open(_)
+        Message::Open(..)
+            | Message::Home
+            | Message::OpenRename
             | Message::SetMode(_)
             | Message::NameClicked(_)
             | Message::AddSimilar

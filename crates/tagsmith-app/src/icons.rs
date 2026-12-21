@@ -6,6 +6,7 @@ use iced::Font;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
+    ArrowLeft,
     BookHeadphones,
     Check,
     ChevronDown,
@@ -13,6 +14,8 @@ pub enum Icon {
     ChevronUp,
     CircleAlert,
     Eraser,
+    FilePen,
+    Film,
     Folder,
     FolderOpen,
     ImageOff,
@@ -29,6 +32,7 @@ pub enum Icon {
 
 pub fn icon<'a>(i: Icon, size: f32) -> Text<'a> {
     let glyph = match i {
+        Icon::ArrowLeft => '\u{e048}',
         Icon::BookHeadphones => '\u{e547}',
         Icon::Check => '\u{e06c}',
         Icon::ChevronDown => '\u{e06d}',
@@ -36,6 +40,8 @@ pub fn icon<'a>(i: Icon, size: f32) -> Text<'a> {
         Icon::ChevronUp => '\u{e070}',
         Icon::CircleAlert => '\u{e077}',
         Icon::Eraser => '\u{e28f}',
+        Icon::FilePen => '\u{e320}',
+        Icon::Film => '\u{e0d0}',
         Icon::Folder => '\u{e0d7}',
         Icon::FolderOpen => '\u{e247}',
         Icon::ImageOff => '\u{e1c0}',

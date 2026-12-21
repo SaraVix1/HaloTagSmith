@@ -8,9 +8,10 @@ use iced::widget::{
 };
 use iced::{Alignment, ContentFit, Element, Length, Padding};
 use tagsmith_core::folder::{Entry, FieldOrder};
+use tagsmith_core::video::{size, TrackKind};
 use tagsmith_core::{names, Field, Kind};
 
-use crate::app::{count, folder_name, App, CoverEdit, Message, MAX_ROWS};
+use crate::app::{count, folder_name, App, CoverEdit, Message, Renaming, MAX_ROWS};
 use crate::form::{FieldChoice, Mode, Shared};
 use crate::icons::{icon, Icon};
 use crate::theme::{self, BODY, SMALL, TITLE};
@@ -39,6 +40,10 @@ pub fn view(app: &App) -> El<'_> {
         layers = layers.push(unsaved_dialog());
     } else if !app.failed.is_empty() {
         layers = layers.push(failed_dialog(app));
+    } else if let Some(r) = &app.renaming {
+        layers = layers.push(rename_dialog(app, r));
+    } else if app.folders_open {
+        layers = layers.push(folders_dialog(app));
     }
     layers.into()
 }
@@ -60,6 +65,10 @@ fn label_button<'a>(i: Option<Icon>, label: impl text::IntoFragment<'a>) -> butt
         r = r.push(icon(i, 14.0));
     }
     button(r.push(text(label).size(13).font(theme::MEDIUM))).padding([6, 12])
+}
+
+fn tip<'a>(of: impl Into<El<'a>>, label: impl text::IntoFragment<'a>, at: tooltip::Position) -> El<'a> {
+    tooltip(of, container(text(label).size(SMALL)).padding([4, 8]).style(theme::tooltip), at).into()
 }
 
 fn icon_button<'a>(i: Icon, tip: &'a str, msg: Message) -> El<'a> {
@@ -111,26 +120,26 @@ fn vlist<'a>(
 fn top_bar(app: &App) -> El<'_> {
     let mut bar = Row::new().spacing(8).align_y(Alignment::Center).padding([8, 12]);
     if let Some(f) = &app.folder {
-        let open = label_button(Some(Icon::FolderOpen), folder_name(f)).style(theme::btn_outline).on_press(Message::PickFolder);
-        let tip = format!("{}\nClick to open another folder (Ctrl+O)", f.display());
-        bar = bar.push(tooltip(
-            open,
-            container(text(tip).size(SMALL)).padding([4, 8]).style(theme::tooltip),
-            tooltip::Position::Bottom,
-        ));
-        let books = app.books();
-        for (m, i, label, n) in [
-            (Mode::Music, Icon::Music, "Music", app.entries.len() - books),
-            (Mode::Books, Icon::BookHeadphones, "Audiobooks", books),
-        ] {
+        bar = bar.push(icon_button(Icon::ArrowLeft, "Back to Music, Audiobooks and Video", Message::Home));
+        let open = label_button(Some(Icon::FolderOpen), folder_name(f)).style(theme::btn_outline);
+        let hint = format!("{}\nClick to open another folder (Ctrl+O)", f.display());
+        bar = bar.push(tip(open.on_press(Message::ShowFolders(true)), hint, tooltip::Position::Bottom));
+        for m in Mode::ALL {
             bar = bar.push(
-                label_button(Some(i), format!("{label}  {n}"))
+                label_button(Some(mode_icon(m)), format!("{}  {}", m.name(), app.count_of(m)))
                     .style(theme::btn_segment(app.mode == m))
                     .on_press_maybe((app.mode != m).then_some(Message::SetMode(m))),
             );
         }
-        bar = bar.push(space().width(Length::Fill));
-        bar = bar.push(input("Search files and tags", &app.query, false).on_input(Message::Search).width(260));
+        if app.mode == Mode::Books {
+            let all = app.selected.is_empty();
+            let n = if all { app.shown.len() } else { app.selected.len() };
+            let hint = format!("Name and number {} {} by one pattern", if all { "all" } else { "the selected" }, count(n));
+            let b = label_button(Some(Icon::FilePen), "Rename files…").style(theme::btn_outline);
+            bar = bar.push(tip(b.on_press_maybe((n > 0).then_some(Message::OpenRename)), hint, tooltip::Position::Bottom));
+        }
+        let search = input("Search files and tags", &app.query, false).on_input(Message::Search);
+        bar = bar.push(container(container(search).max_width(260)).width(Length::Fill).align_right(Length::Fill));
         let last = app.undo.last().map(|(what, _)| format!("Undo: {what}")).unwrap_or("Nothing to undo".into());
         bar = bar.push(tooltip(
             label_button(Some(Icon::RotateCcw), "Undo")
@@ -152,8 +161,12 @@ fn status_bar(app: &App) -> El<'_> {
     let mut bar = Row::new().spacing(8).align_y(Alignment::Center).padding([0, 12]);
     if let Some(j) = app.job.as_ref().filter(|j| !j.quiet) {
         let (done, total) = (j.progress.done.load(Ordering::Relaxed), j.progress.total.load(Ordering::Relaxed));
-        bar = bar.push(muted(format!("{} {done} of {total}", j.label)));
-        bar = bar.push(container(progress_bar(0.0..=(total.max(1) as f32), done as f32).girth(4)).width(160));
+        // Large videos: how far the copy of the current one is.
+        let (b, of) = (j.progress.bytes.load(Ordering::Relaxed), j.progress.bytes_total.load(Ordering::Relaxed));
+        let part = if of > 0 { (b as f32 / of as f32).min(1.0) } else { 0.0 };
+        let now = if of > 0 { format!(" — {:.0}% of the current video", part * 100.0) } else { String::new() };
+        bar = bar.push(muted(format!("{} {done} of {total}{now}", j.label)));
+        bar = bar.push(container(progress_bar(0.0..=(total.max(1) as f32), done as f32 + part).girth(4)).width(160));
     } else if let Some((note, bad)) = &app.note {
         if *bad {
             bar = bar.push(icon(Icon::CircleAlert, 14.0).color(k.destructive));
@@ -172,31 +185,86 @@ fn status_bar(app: &App) -> El<'_> {
     container(bar.height(28)).width(Length::Fill).clip(true).style(theme::sidebar).into()
 }
 
-fn start(app: &App) -> El<'_> {
-    let mut col = column![
-        text("Open a folder to edit its tags").size(TITLE).font(theme::SEMIBOLD),
-        text("Tagsmith loads only that folder. Changes are saved in the files themselves.")
-            .size(BODY)
-            .color(theme::t().muted_fg),
-        space().height(4),
-        label_button(Some(Icon::FolderOpen), "Open folder…").style(theme::btn_primary).on_press(Message::PickFolder),
-    ]
-    .spacing(10)
-    .max_width(520);
-    if !app.settings.recent.is_empty() {
-        col = col.push(space().height(12)).push(text("Recent").size(SMALL).font(theme::MEDIUM));
-        for r in &app.settings.recent {
-            let label = row![
-                icon(Icon::Folder, 14.0),
-                line(folder_name(r), BODY),
-                container(line(r.display().to_string(), SMALL).color(theme::t().muted_fg)).clip(true).width(Length::Fill),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center);
-            col = col.push(button(label).padding([6, 8]).style(theme::btn_row(false)).on_press(Message::Open(r.clone())));
-        }
+fn mode_icon(m: Mode) -> Icon {
+    match m {
+        Mode::Music => Icon::Music,
+        Mode::Books => Icon::BookHeadphones,
+        Mode::Video => Icon::Film,
     }
-    center(col).padding(24).into()
+}
+
+/// First the type of files, then its folders.
+fn start(app: &App) -> El<'_> {
+    let k = theme::t();
+    let Some(m) = app.picked else {
+        let card = |m: Mode| {
+            let what = match m {
+                Mode::Music => "Songs and albums",
+                Mode::Books => "Books, chapters, file names",
+                Mode::Video => "Movies, series, track names",
+            };
+            let c = column![
+                icon(mode_icon(m), 34.0).color(k.primary),
+                text(m.name()).size(17).font(theme::SEMIBOLD),
+                muted(what),
+            ];
+            button(center(c.spacing(12).align_x(Alignment::Center)))
+                .width(210)
+                .height(170)
+                .style(theme::btn_outline)
+                .on_press(Message::Choose(Some(m)))
+        };
+        let col = column![
+            text("What do you want to edit?").size(TITLE).font(theme::SEMIBOLD),
+            Row::with_children(Mode::ALL.map(|m| card(m).into())).spacing(16),
+            muted("Changes are saved in the files themselves."),
+        ];
+        return center(col.spacing(22).align_x(Alignment::Center)).padding(24).into();
+    };
+    let head = row![
+        icon_button(Icon::ArrowLeft, "Back", Message::Choose(None)),
+        icon(mode_icon(m), 20.0).color(k.primary),
+        text(m.name()).size(TITLE).font(theme::SEMIBOLD),
+    ];
+    let col = column![head.spacing(10).align_y(Alignment::Center), folder_list(app, m)].spacing(16).max_width(620);
+    // From the top, not centered: the list must not jump when a row goes.
+    container(col).center_x(Length::Fill).padding(Padding::new(24.0).top(90)).into()
+}
+
+/// The folders opened before for this type, each with a button to take it off
+/// the list; last, the button for another one.
+fn folder_list(app: &App, m: Mode) -> El<'_> {
+    let k = theme::t();
+    let folders = app.settings.folders(m);
+    let mut list = Column::new().spacing(2);
+    for f in folders {
+        let label = row![
+            icon(Icon::Folder, 14.0),
+            line(folder_name(f), BODY),
+            container(line(f.display().to_string(), SMALL).color(k.muted_fg)).clip(true).width(Length::Fill),
+        ];
+        let open = button(label.spacing(8).align_y(Alignment::Center))
+            .padding([7, 8])
+            .width(Length::Fill)
+            .style(theme::btn_row(app.folder.as_ref() == Some(f)))
+            .on_press(Message::Open(f.clone(), Some(m)));
+        let forget = small_icon(Icon::X, "Remove from this list (the folder itself stays)", Message::Forget(m, f.clone()));
+        list = list.push(row![open, forget].spacing(6).align_y(Alignment::Center));
+    }
+    let mut col = Column::new().spacing(10);
+    col = match folders.is_empty() {
+        true => col.push(text("No folders opened here yet.").size(BODY).color(k.muted_fg)),
+        false => col.push(
+            container(
+                scrollable(list.padding(Padding::ZERO.right(SCROLL_PAD)))
+                    .direction(vscroll())
+                    .style(theme::scroll)
+                    .height(Length::Shrink),
+            )
+            .max_height(420),
+        ),
+    };
+    col.push(label_button(Some(Icon::FolderOpen), "Browse…").style(theme::btn_primary).on_press(Message::PickFolder)).into()
 }
 
 // ── Left: names ───────────────────────────────────────────────────────────────
@@ -308,9 +376,10 @@ fn files_pane(app: &App) -> El<'_> {
     }
     if app.shown.is_empty() {
         let why = match (app.entries.is_empty(), app.mode) {
-            (true, _) => "No music or audiobook files in this folder",
+            (true, _) => "No music, audiobook or video files in this folder",
             (false, _) if !app.filters.is_empty() || !app.query.is_empty() => "No files match",
-            (false, Mode::Music) => "No music here: these files are all audiobooks",
+            (false, Mode::Music) => "No music here. See the other tabs above.",
+            (false, Mode::Video) => "No videos here. See the other tabs above.",
             (false, Mode::Books) => "No audiobooks here. A file counts as one when it is an .m4b or its genre is Audiobook.",
         };
         return col.push(center(text(why).size(BODY).color(k.muted_fg))).width(Length::Fill).into();
@@ -430,7 +499,7 @@ fn form_pane(app: &App) -> El<'_> {
     col = col.push(cover(app));
 
     // With several files, title and number are per file (below).
-    let own = |f: &Field| n > 1 && matches!(f, Field::Title | Field::Track);
+    let own = |f: &Field| n > 1 && (*f == Field::Title || *f == app.mode.number());
     let mut numbers = Vec::new();
     for f in app.mode.main().iter().copied().filter(|f| !own(f)) {
         // Numbers sit two to a line.
@@ -449,6 +518,9 @@ fn form_pane(app: &App) -> El<'_> {
     }
     if let Some(x) = numbers.pop() {
         col = col.push(x);
+    }
+    if app.mode == Mode::Video {
+        col = col.push(tracks(app));
     }
     let arrow = if app.more { Icon::ChevronDown } else { Icon::ChevronRight };
     let changed = app.mode.more().filter(|f| app.edits.contains_key(&FieldOrder(*f))).count();
@@ -475,7 +547,11 @@ fn form_pane(app: &App) -> El<'_> {
     if dirty {
         foot = foot.push(label_button(None, "Discard").style(theme::btn_ghost).on_press(Message::Discard));
     }
-    container(column![body.height(Length::Fill), foot]).width(FORM_W).style(theme::sidebar).into()
+    let mut bottom = Column::new();
+    if app.mode == Mode::Video {
+        bottom = bottom.push(save_choice(app));
+    }
+    container(column![body.height(Length::Fill), bottom.push(foot)]).width(FORM_W).style(theme::sidebar).into()
 }
 
 fn field(app: &App, f: Field) -> El<'_> {
@@ -538,13 +614,15 @@ fn cover(app: &App) -> El<'_> {
     let mut tools = column![label_button(None, "Change…").style(theme::btn_outline).on_press(Message::PickCover)].spacing(6);
     if app.cover_edit.is_some() {
         tools = tools.push(label_button(Some(Icon::RotateCcw), "Keep old").style(theme::btn_ghost).on_press(Message::RevertCover));
-        tools = tools.push(
-            checkbox(app.whole_album)
-                .label(if app.mode == Mode::Books { "Whole book" } else { "Whole album" })
-                .on_toggle(Message::WholeAlbum)
-                .size(16)
-                .text_size(SMALL),
-        );
+        if app.mode != Mode::Video {
+            tools = tools.push(
+                checkbox(app.whole_album)
+                    .label(if app.mode == Mode::Books { "Whole book" } else { "Whole album" })
+                    .on_toggle(Message::WholeAlbum)
+                    .size(16)
+                    .text_size(SMALL),
+            );
+        }
     } else if app.cover.is_some() || app.covers_differ {
         tools = tools.push(label_button(Some(Icon::Trash2), "Remove").style(theme::btn_ghost).on_press(Message::RemoveCover));
     }
@@ -554,9 +632,70 @@ fn cover(app: &App) -> El<'_> {
     row![art, tools].spacing(12).into()
 }
 
+/// Names of the audio and subtitle tracks.
+fn tracks(app: &App) -> El<'_> {
+    let mut col = column![text("Audio and subtitle names").size(BODY).font(theme::MEDIUM)].spacing(8);
+    let Some(list) = app.tracks() else {
+        return col.push(muted("These videos don't have the same tracks. Select one, or similar ones, to name them.")).into();
+    };
+    if list.is_empty() {
+        return col.push(muted("No audio or subtitle tracks")).into();
+    }
+    let (mut audio, mut subtitles) = (0, 0);
+    for (t, name) in list {
+        let (kind, n) = match t.kind {
+            TrackKind::Audio => ("Audio", &mut audio),
+            _ => ("Subtitle", &mut subtitles),
+        };
+        *n += 1;
+        let mut label = format!("{kind} {n}");
+        for part in [&t.language, &t.codec] {
+            if !part.is_empty() {
+                label += &format!("  ·  {part}");
+            }
+        }
+        let edit = app.track_edits.get(&t.id);
+        let hint = if name.is_none() { "Different names" } else { "No name" };
+        let value = edit.cloned().or(name).unwrap_or_default();
+        let id = t.id;
+        let field = input(hint, &value, edit.is_some()).on_input(move |s| Message::EditTrack(id, s)).on_submit(Message::Save);
+        col = col.push(column![container(line(label, SMALL).color(theme::t().muted_fg)).clip(true), field].spacing(4));
+    }
+    col.into()
+}
+
+/// How videos are saved: the user knows best what their disk and files need.
+fn save_choice(app: &App) -> El<'_> {
+    let direct = app.settings.video_direct;
+    let option = |on: bool, label: &'static str| {
+        label_button(None, label)
+            .style(theme::btn_segment(direct == on))
+            .on_press_maybe((direct != on).then_some(Message::SaveDirectly(on)))
+    };
+    let largest = app.targets().map(Entry::size).max().unwrap_or(0);
+    let what = match direct {
+        true => "Only the tags are written, in the video itself: fast, no extra space. If saving is cut off, the old tags are put back at the next start.".to_string(),
+        false => format!(
+            "Writes a copy, checks it, then replaces the video. Safest; needs {} free while saving, one video at a time.",
+            size(largest)
+        ),
+    };
+    column![
+        row![muted("Save"), option(false, "Through a copy"), option(true, "Directly")].spacing(6).align_y(Alignment::Center),
+        muted(what),
+    ]
+    .spacing(6)
+    .padding(Padding::new(14.0).bottom(0))
+    .into()
+}
+
 /// Number and title of each selected file.
 fn per_file(app: &App, n: usize) -> El<'_> {
-    let what = if app.mode == Mode::Books { "Chapters" } else { "Songs" };
+    let what = match app.mode {
+        Mode::Music => "Songs",
+        Mode::Books => "Chapters",
+        Mode::Video => "Episodes and titles",
+    };
     let head = row![
         text(what).size(BODY).font(theme::MEDIUM),
         space().width(Length::Fill),
@@ -582,7 +721,7 @@ fn per_file(app: &App, n: usize) -> El<'_> {
                 .on_input(move |s| Message::EditRow(path.clone(), f, s))
                 .on_submit(Message::Save)
         };
-        col = col.push(row![cell(Field::Track, "#".into()).width(48), cell(Field::Title, e.file_name())].spacing(6));
+        col = col.push(row![cell(app.mode.number(), "#".into()).width(48), cell(Field::Title, e.file_name())].spacing(6));
     }
     col.into()
 }
@@ -590,8 +729,12 @@ fn per_file(app: &App, n: usize) -> El<'_> {
 // ── Dialogs ───────────────────────────────────────────────────────────────────
 
 fn dialog<'a>(title: &'a str, body: El<'a>, buttons: Row<'a, Message>) -> El<'a> {
+    wide_dialog(460.0, title, body, buttons)
+}
+
+fn wide_dialog<'a>(width: f32, title: &'a str, body: El<'a>, buttons: Row<'a, Message>) -> El<'a> {
     let card = column![text(title).size(BODY).font(theme::SEMIBOLD), body, buttons.spacing(8)].spacing(14);
-    let card = container(card).padding(18).width(460).style(theme::dialog);
+    let card = container(card).padding(18).width(width).style(theme::dialog);
     opaque(mouse_area(center(opaque(card)).style(theme::backdrop(0.45))))
 }
 
@@ -621,5 +764,70 @@ fn failed_dialog(app: &App) -> El<'_> {
         "Some files weren't saved",
         container(body).max_height(360).into(),
         row![label_button(None, "Close").style(theme::btn_primary).on_press(Message::CloseFailed)],
+    )
+}
+
+fn folders_dialog(app: &App) -> El<'_> {
+    wide_dialog(
+        640.0,
+        "Open a folder",
+        folder_list(app, app.mode),
+        row![
+            space().width(Length::Fill),
+            label_button(None, "Cancel").style(theme::btn_ghost).on_press(Message::ShowFolders(false)),
+        ],
+    )
+}
+
+fn rename_dialog<'a>(app: &'a App, r: &'a Renaming) -> El<'a> {
+    let k = theme::t();
+    let n = r.files.len();
+    let mut body = column![
+        muted("New name, with # for each digit of the number"),
+        input("Chapter ###", &r.pattern, false).on_input(Message::RenamePattern),
+        muted("The chapter title becomes the same as the new name, and the chapter number is saved too."),
+    ]
+    .spacing(6);
+    if r.books > 1 {
+        let warn = format!("These files are from {} different books, but all get the same name.", r.books);
+        body = body.push(text(warn).size(SMALL).color(k.destructive));
+    }
+    let cell = |s: String| container(line(s, 13.0)).clip(true).width(Length::Fill);
+    let head = row![
+        container(line("Number", 13.0).font(theme::SEMIBOLD)).width(70),
+        container(line("Now", 13.0).font(theme::SEMIBOLD)).width(Length::Fill),
+        container(line("New name", 13.0).font(theme::SEMIBOLD)).width(Length::Fill),
+        space().width(20.0 + SCROLL_PAD),
+    ];
+    let head = container(head.spacing(10).align_y(Alignment::Center)).padding([7.0, CELL_PAD]).style(theme::table_head);
+    let rows = vlist(n, r.offset, Message::RenameScrolled, move |i| {
+        let (path, number) = &r.files[i];
+        let to = match r.to.get(i) {
+            Some(Ok(p)) => cell(folder_name(p)),
+            Some(Err(e)) => container(line(e.as_str(), 13.0).color(k.destructive)).clip(true).width(Length::Fill),
+            None => cell(String::new()),
+        };
+        let number = input("?", number, false).padding([3, 8]).on_input(move |s| Message::RenameNumber(i, s)).width(70);
+        let skip = small_icon(Icon::X, "Leave this file as it is", Message::RenameSkip(i));
+        let r = row![number, cell(folder_name(path)), to, skip];
+        r.spacing(10).height(ROW_H).align_y(Alignment::Center).padding([0.0, CELL_PAD]).into()
+    });
+    body = body.push(space().height(4)).push(head).push(container(rows).height(340));
+    let state = match (&r.error, r.problems()) {
+        (Some(e), _) => text(e.as_str()).size(SMALL).color(k.destructive),
+        (_, 0) => muted("Undo brings the old names and tags back."),
+        (_, p) => text(format!("{} need another number, or leave them out with ×", count(p))).size(SMALL).color(k.destructive),
+    };
+    let go = (r.ready() && app.job.is_none()).then_some(Message::RenameFiles);
+    wide_dialog(
+        860.0,
+        "Rename files",
+        body.into(),
+        row![
+            container(state).width(Length::Fill),
+            label_button(None, "Cancel").style(theme::btn_ghost).on_press(Message::CloseRename),
+            label_button(Some(Icon::FilePen), format!("Rename {}", count(n))).style(theme::btn_primary).on_press_maybe(go),
+        ]
+        .align_y(Alignment::Center),
     )
 }

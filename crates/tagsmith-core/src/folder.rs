@@ -3,14 +3,15 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use halo_tags::{Field, Tags};
 
+use crate::video::{self, Track};
 use crate::{dates, names};
 
-/// The files Halo plays, minus `wma` (the tag library can't open it).
+/// The audio files Halo plays, minus `wma` (the tag library can't open it).
 pub const EXTENSIONS: [&str; 10] = ["mp3", "flac", "m4a", "m4b", "aac", "ogg", "wav", "opus", "aiff", "aif"];
 
 /// Genres that make a file an audiobook, as in Halo.
@@ -46,6 +47,8 @@ pub struct Entry {
     /// Whether `stamp` can be trusted to show the next change.
     pub settled: bool,
     pub tags: Tags,
+    /// Videos only.
+    pub tracks: Vec<Track>,
     /// Why the tags couldn't be read; such a file is listed but not editable.
     pub error: Option<String>,
 }
@@ -53,11 +56,16 @@ pub struct Entry {
 impl Entry {
     pub fn load(path: PathBuf) -> Option<Entry> {
         let stamp = Stamp::of(&path)?;
-        let (tags, error) = match path.to_str().ok_or("The file name isn't valid text.".to_string()).and_then(|p| dates::reading(p, halo_tags::read)) {
-            Ok(t) => (t, None),
-            Err(e) => (Tags::default(), Some(e)),
+        let name = path.to_str().ok_or("The file name isn't valid text.".to_string());
+        let read = name.and_then(|p| match video::is_video(&path) {
+            true => video::read(&path),
+            false => dates::reading(p, halo_tags::read).map(|tags| video::Info { tags, tracks: Vec::new() }),
+        });
+        let (video::Info { tags, tracks }, error) = match read {
+            Ok(i) => (i, None),
+            Err(e) => (video::Info::default(), Some(e)),
         };
-        Some(Entry { path, settled: stamp.settled(), stamp, tags, error })
+        Some(Entry { path, settled: stamp.settled(), stamp, tags, tracks, error })
     }
 
     pub fn ext(&self) -> String {
@@ -68,9 +76,18 @@ impl Entry {
         self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
     }
 
+    pub fn size(&self) -> u64 {
+        self.stamp.size
+    }
+
+    pub fn is_video(&self) -> bool {
+        video::is_video(&self.path)
+    }
+
     pub fn is_book(&self) -> bool {
         self.ext() == "m4b"
-            || names::split(&self.tags.genres).iter().any(|g| BOOK_GENRES.contains(&g.to_lowercase().as_str()))
+            || !self.is_video()
+                && names::split(&self.tags.genres).iter().any(|g| BOOK_GENRES.contains(&g.to_lowercase().as_str()))
     }
 
     /// Files with the same key are one album (or book): same album name in the
@@ -96,9 +113,12 @@ pub fn ext(path: &Path) -> String {
 pub struct Progress {
     pub done: AtomicUsize,
     pub total: AtomicUsize,
+    /// Within the current file, when it is a large one being copied.
+    pub bytes: AtomicU64,
+    pub bytes_total: AtomicU64,
 }
 
-/// Every audio file under `root`, sorted by path. Files in `known` that
+/// Every audio and video file under `root`, sorted by path. Files in `known` that
 /// haven't changed keep their tags without being read again.
 pub fn scan(root: &Path, known: &[Entry], progress: &Progress) -> Result<Vec<Entry>, String> {
     std::fs::read_dir(root).map_err(|e| format!("Can't open {}: {e}", root.display()))?;
@@ -107,7 +127,7 @@ pub fn scan(root: &Path, known: &[Entry], progress: &Progress) -> Result<Vec<Ent
     let mut todo = Vec::new();
     let visible = |e: &walkdir::DirEntry| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.');
     for f in walkdir::WalkDir::new(root).follow_links(true).into_iter().filter_entry(visible).flatten() {
-        if !f.file_type().is_file() || !EXTENSIONS.contains(&ext(f.path()).as_str()) {
+        if !f.file_type().is_file() || !(EXTENSIONS.contains(&ext(f.path()).as_str()) || video::is_video(f.path())) {
             continue;
         }
         match known.get(f.path()) {
@@ -191,6 +211,7 @@ pub fn matches(e: &Entry, query: &str) -> bool {
         Field::Year,
         Field::Narrator,
         Field::Series,
+        Field::Conductor,
     ] {
         hay.push('\n');
         hay.push_str(&names::to_text(&e.tags.get(f)));
@@ -222,7 +243,7 @@ mod tests {
     use super::*;
 
     fn entry(path: &str, tags: Tags) -> Entry {
-        Entry { path: path.into(), stamp: Stamp { modified: None, size: 0 }, settled: true, tags, error: None }
+        Entry { path: path.into(), stamp: Stamp { modified: None, size: 0 }, settled: true, tags, tracks: vec![], error: None }
     }
 
     fn song(path: &str, composer: &str, genre: &str) -> Entry {
@@ -248,6 +269,7 @@ mod tests {
         assert!(song("x.mp3", "", "Audiobook").is_book());
         assert!(song("x.M4B", "", "").is_book());
         assert!(!song("x.mp3", "", "Film").is_book());
+        assert!(!song("x.mkv", "", "Audiobook").is_book());
         assert!(matches(&song("Kadhal Rojave.mp3", "A.R. Rahman", ""), "rahman roja"));
         assert!(!matches(&song("a.mp3", "A.R. Rahman", ""), "rahman deva"));
     }

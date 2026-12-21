@@ -6,7 +6,7 @@ use std::process::Command;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
-use tagsmith_core::edit::{self, Change, FRONT_COVER};
+use tagsmith_core::edit::{self, Saving, Change, FRONT_COVER};
 use tagsmith_core::folder::{scan, Progress};
 use tagsmith_core::{watch, Field, Value};
 
@@ -61,7 +61,7 @@ fn change_and_undo_in_every_format() {
     let progress = Progress::default();
 
     let make = |fields: Vec<(Field, Value)>| -> Vec<Change> {
-        files.iter().map(|p| Change { path: p.clone(), fields: fields.clone() }).collect()
+        files.iter().map(|p| Change { path: p.clone(), fields: fields.clone(), ..Default::default() }).collect()
     };
     let first = vec![
         (Field::Title, text("One")),
@@ -72,7 +72,7 @@ fn change_and_undo_in_every_format() {
         (Field::Series, text("Wheel")),
         (Field::Cover, pic(&png)),
     ];
-    let out = edit::apply(&make(first), covers.path(), &progress);
+    let out = edit::apply(&make(first), &Saving::within(covers.path()), &progress);
     assert_eq!((out.failed.len(), out.undo.len()), (0, files.len()), "{:?}", out.failed);
     let before = scan(dir.path(), &[], &progress).unwrap();
     for e in &before {
@@ -86,7 +86,7 @@ fn change_and_undo_in_every_format() {
         (Field::Year, Value::Number(Some(2001))),
         (Field::Cover, pic(&png2)),
     ];
-    let out = edit::apply(&make(second), covers.path(), &progress);
+    let out = edit::apply(&make(second), &Saving::within(covers.path()), &progress);
     assert!(out.failed.is_empty(), "{:?}", out.failed);
     let after = scan(dir.path(), &before, &progress).unwrap();
     for e in &after {
@@ -97,7 +97,7 @@ fn change_and_undo_in_every_format() {
         assert!(edit::cover(&e.path).unwrap().ends_with(b"second"), "{:?}", e.path);
     }
 
-    let back = edit::apply(&out.undo, covers.path(), &progress);
+    let back = edit::apply(&out.undo, &Saving::within(covers.path()), &progress);
     assert!(back.failed.is_empty(), "{:?}", back.failed);
     let undone = scan(dir.path(), &after, &progress).unwrap();
     for (a, b) in before.iter().zip(&undone) {
@@ -147,8 +147,8 @@ fn malformed_dates_can_be_read_and_edited() {
         assert_eq!((e.error.as_deref(), e.is_book(), e.tags.year), (None, true, year), "{date:?}");
         assert_eq!(std::fs::read(&p).unwrap(), before, "reading changes nothing");
 
-        let c = Change { path: p.clone(), fields: vec![(Field::Album, text("Book"))] };
-        let out = edit::apply(&[c], dir.path(), &Progress::default());
+        let c = Change { path: p.clone(), fields: vec![(Field::Album, text("Book"))], ..Default::default() };
+        let out = edit::apply(&[c], &Saving::within(dir.path()), &Progress::default());
         assert!(out.failed.is_empty(), "{:?}", out.failed);
         let t = halo_tags::read(p.to_str().unwrap()).unwrap();
         assert_eq!((t.title.as_deref(), t.album.as_deref(), t.year), (Some("Episode"), Some("Book"), year));
@@ -167,14 +167,14 @@ fn one_bad_file_does_not_stop_the_rest_or_get_half_saved() {
     wav(&good);
     wav(&other);
     let gone = dir.path().join("gone.wav");
-    let change = |p: &PathBuf, fields| Change { path: p.clone(), fields };
+    let change = |p: &PathBuf, fields| Change { path: p.clone(), fields, ..Default::default() };
     let out = edit::apply(
         &[
             change(&gone, vec![(Field::Title, text("T"))]),
             change(&other, vec![(Field::Title, text("T")), (Field::Narrator, list(&["N"]))]),
             change(&good, vec![(Field::Title, text("T"))]),
         ],
-        dir.path(),
+        &Saving::within(dir.path()),
         &Progress::default(),
     );
     let failed: Vec<_> = out.failed.iter().map(|(p, _)| p.clone()).collect();
@@ -186,7 +186,7 @@ fn one_bad_file_does_not_stop_the_rest_or_get_half_saved() {
 
     // Nothing to change: the file isn't written and there is nothing to undo.
     let stamp = entries.iter().find(|e| e.path == good).unwrap().stamp;
-    let out = edit::apply(&[change(&good, vec![(Field::Title, text("T"))])], dir.path(), &Progress::default());
+    let out = edit::apply(&[change(&good, vec![(Field::Title, text("T"))])], &Saving::within(dir.path()), &Progress::default());
     assert!(out.undo.is_empty() && out.failed.is_empty());
     assert_eq!(tagsmith_core::folder::Stamp::of(&good), Some(stamp));
 }

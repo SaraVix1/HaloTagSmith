@@ -5,14 +5,35 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use halo_tags::{Field, Value};
 
-use crate::dates;
 use crate::folder::{ext, Progress};
+use crate::video::{self, SaveMode};
+use crate::{dates, rename};
 
 /// New values for one file.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Change {
     pub path: PathBuf,
     pub fields: Vec<(Field, Value)>,
+    /// Names of a video's tracks, by track number.
+    pub tracks: Vec<(u64, String)>,
+    /// The file's new path, once its tags are written.
+    pub rename: Option<PathBuf>,
+}
+
+/// Where and how to save.
+#[derive(Debug, Clone)]
+pub struct Saving {
+    /// Old covers are kept here as files for the undo.
+    pub covers: PathBuf,
+    /// See [`video::recover`].
+    pub journals: PathBuf,
+    pub video: SaveMode,
+}
+
+impl Saving {
+    pub fn within(dir: &Path) -> Saving {
+        Saving { covers: dir.join("covers"), journals: dir.join("journals"), video: SaveMode::Copy }
+    }
 }
 
 /// What a save did. `undo` holds the old values of the files that were
@@ -29,6 +50,9 @@ pub const FRONT_COVER: u8 = 3;
 /// Can `field` be stored in this kind of file? Narrator and description need
 /// MP3 frames of their own, which WAV / AIFF / AAC files don't take.
 pub fn supports(path: &Path, field: Field) -> bool {
+    if video::is_video(path) {
+        return video::FIELDS.contains(&field) || field == Field::Cover && ext(path) != "webm";
+    }
     !(matches!(field, Field::Narrator | Field::Description)
         && matches!(ext(path).as_str(), "wav" | "aiff" | "aif" | "aac"))
 }
@@ -39,17 +63,18 @@ pub fn supports(path: &Path, field: Field) -> bool {
 pub fn check(path: &Path, field: Field, v: &Value) -> Result<(), String> {
     let e = ext(path);
     let id3 = matches!(e.as_str(), "mp3" | "wav" | "aiff" | "aif" | "aac");
+    let video = video::is_video(path);
     let digits = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_digit());
     match (field, v) {
         _ if !supports(path, field) && !is_empty(v) => {
             Err(format!("{} can't be saved in .{e} files.", field.label()))
         }
-        (Field::Year, Value::Number(Some(n))) if *n > 9999 || (id3 && *n < 1000) => {
+        (Field::Year, Value::Number(Some(n))) if *n > 9999 || ((id3 || video) && *n < 1000) => {
             Err("Year must have 4 digits.".into())
         }
         (Field::Year, _) => Ok(()),
         (_, Value::Number(Some(n))) if *n > u16::MAX.into() => Err(format!("{} is too large.", field.label())),
-        (Field::OriginalDate, Value::Text(Some(s))) if id3 => {
+        (Field::OriginalDate, Value::Text(Some(s))) if id3 || video => {
             let parts: Vec<&str> = s.split('-').collect();
             let in_range = |s: &str, max: u8| digits(s, 2) && (1..=max).contains(&s.parse().unwrap_or(0));
             let ok = match parts[..] {
@@ -58,29 +83,56 @@ pub fn check(path: &Path, field: Field, v: &Value) -> Result<(), String> {
                 [y, m, d] => digits(y, 4) && in_range(m, 12) && in_range(d, 31),
                 _ => false,
             };
-            ok.then_some(()).ok_or("Original date must look like 1999, 1999-05 or 1999-05-12.".into())
+            ok.then_some(()).ok_or("The date must look like 1999, 1999-05 or 1999-05-12.".into())
         }
         (Field::SeriesPart, Value::Text(Some(s))) if id3 && s.parse::<u16>().is_err() => {
             Err(format!("Series number must be a whole number in .{e} files."))
+        }
+        (Field::SeriesPart, Value::Text(Some(s))) if matches!(e.as_str(), "mp4" | "m4v" | "mov") && s.parse::<u32>().is_err() => {
+            Err(format!("The episode must be a whole number in .{e} files."))
         }
         _ => Ok(()),
     }
 }
 
 /// Write `changes` into their files. One file's failure doesn't stop the rest.
-/// Old covers are kept as files in `covers` for the undo.
-pub fn apply(changes: &[Change], covers: &Path, progress: &Progress) -> Outcome {
+pub fn apply(changes: &[Change], saving: &Saving, progress: &Progress) -> Outcome {
     progress.total.store(changes.len(), Ordering::Relaxed);
     progress.done.store(0, Ordering::Relaxed);
     let mut out = Outcome::default();
+    let mut renames = Vec::new();
     for c in changes {
-        match apply_one(c, covers) {
-            Ok(Some(old)) => out.undo.push(old),
-            Ok(None) => {}
+        let done = match video::is_video(&c.path) {
+            true => apply_video(c, saving, progress),
+            false => apply_one(c, &saving.covers),
+        };
+        match done {
+            Ok(old) => {
+                out.undo.extend(old);
+                if let Some(to) = c.rename.as_ref().filter(|to| **to != c.path) {
+                    renames.push((c.path.clone(), to.clone()));
+                }
+            }
             Err(e) => out.failed.push((c.path.clone(), e)),
         }
+        progress.bytes_total.store(0, Ordering::Relaxed);
         progress.done.fetch_add(1, Ordering::Relaxed);
     }
+    // All at once, since files can take over each other's names.
+    let failed = rename::move_all(&renames);
+    for (from, to) in renames {
+        if failed.iter().any(|(p, _)| *p == from) {
+            continue;
+        }
+        match out.undo.iter_mut().find(|c| c.path == from && c.rename.is_none()) {
+            Some(c) => {
+                c.path = to;
+                c.rename = Some(from);
+            }
+            None => out.undo.push(Change { path: to, rename: Some(from), ..Default::default() }),
+        }
+    }
+    out.failed.extend(failed);
     out
 }
 
@@ -116,7 +168,58 @@ fn apply_one(c: &Change, covers: &Path) -> Result<Option<Change>, String> {
     }
     dates::repair(&c.path)?;
     halo_tags::write(path, &new)?;
-    Ok(Some(Change { path: c.path.clone(), fields: old }))
+    Ok(Some(Change { path: c.path.clone(), fields: old, ..Default::default() }))
+}
+
+fn apply_video(c: &Change, saving: &Saving, progress: &Progress) -> Result<Option<Change>, String> {
+    for (f, v) in &c.fields {
+        check(&c.path, *f, v)?;
+    }
+    if std::fs::metadata(&c.path).map_err(|e| e.to_string())?.permissions().readonly() {
+        return Err("The file is read-only.".into());
+    }
+    let now = video::read(&c.path)?;
+    let mut new = Vec::new();
+    let mut old = Vec::new();
+    for (f, v) in c.fields.iter().filter(|(f, _)| supports(&c.path, *f)) {
+        if *f == Field::Cover {
+            let data = video::cover(&c.path)?;
+            let same = match (v, &data) {
+                (Value::Pictures(p), Some(d)) => p.first().is_some_and(|(p, _)| std::fs::read(p).is_ok_and(|n| n == *d)),
+                (_, None) => is_empty(v),
+                _ => false,
+            };
+            if !same {
+                let kept = data.map(|d| store(&d, &saving.covers)).transpose();
+                let kept = kept.map_err(|e| format!("Can't keep the old cover for undo: {e}"))?;
+                let kept = kept.iter().map(|p| (p.to_string_lossy().into_owned(), FRONT_COVER)).collect();
+                new.push((*f, v.clone()));
+                old.push((*f, Value::Pictures(kept)));
+            }
+        } else if now.tags.get(*f) != *v {
+            new.push((*f, v.clone()));
+            old.push((*f, now.tags.get(*f)));
+        }
+    }
+    // One tag holds both, so changing one can change the other.
+    let date = [Field::Year, Field::OriginalDate];
+    if old.iter().any(|(f, _)| date.contains(f)) {
+        old.retain(|(f, _)| !date.contains(f));
+        old.extend(date.map(|f| (f, now.tags.get(f))));
+    }
+    let (mut names, mut old_names) = (Vec::new(), Vec::new());
+    for (id, name) in &c.tracks {
+        let t = now.tracks.iter().find(|t| t.id == *id).ok_or("The video's tracks have changed.")?;
+        if t.name != *name {
+            names.push((*id, name.clone()));
+            old_names.push((*id, t.name.clone()));
+        }
+    }
+    if new.is_empty() && names.is_empty() {
+        return Ok(None);
+    }
+    video::write(&c.path, &new, &names, saving.video, &saving.journals, progress)?;
+    Ok(Some(Change { path: c.path.clone(), fields: old, tracks: old_names, rename: None }))
 }
 
 fn is_empty(v: &Value) -> bool {
@@ -179,6 +282,9 @@ pub fn hash(data: &[u8]) -> u64 {
 
 /// A file's cover, for showing it.
 pub fn cover(path: &Path) -> Option<Vec<u8>> {
+    if video::is_video(path) {
+        return video::cover(path).ok().flatten();
+    }
     let p = dates::reading(path.to_str()?, halo_tags::read_cover).ok()?;
     p.first().map(|p| p.data().to_vec())
 }

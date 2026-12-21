@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use iced::keyboard::Modifiers;
-use tagsmith_core::edit::{self, Change};
+use tagsmith_core::edit::{self, Change, Saving};
 use tagsmith_core::folder::{scan, FieldOrder, Progress};
 use tagsmith_core::{Field, Value};
 
@@ -28,7 +28,7 @@ fn wav(path: &Path, fields: Vec<(Field, Value)>) {
     b.extend(n.to_le_bytes());
     b.resize(b.len() + n as usize, 0);
     std::fs::write(path, b).unwrap();
-    let out = edit::apply(&[Change { path: path.into(), fields }], path.parent().unwrap(), &Progress::default());
+    let out = edit::apply(&[Change { path: path.into(), fields, ..Default::default() }], &Saving::within(path.parent().unwrap()), &Progress::default());
     assert!(out.failed.is_empty());
 }
 
@@ -58,7 +58,7 @@ impl Run {
         song("c.wav", "Three", "Ilaiyaraaja");
         wav(&dir.path().join("d.wav"), vec![(Field::Album, text("Dune")), (Field::Genres, list("Audiobook"))]);
         let mut r = Run { app: App::new(Settings::default()), dir };
-        r.send(Message::Open(r.dir.path().into()));
+        r.send(Message::Open(r.dir.path().into(), None));
         r
     }
 
@@ -84,7 +84,7 @@ impl Run {
     fn write(&mut self, m: Message, changes: Vec<Change>) {
         let _ = self.app.update(m);
         assert!(self.app.job.as_ref().is_some_and(|j| j.label == "Saving"), "{:?}", self.app.note);
-        let out = edit::apply(&changes, self.dir.path(), &Progress::default());
+        let out = edit::apply(&changes, &Saving::within(self.dir.path()), &Progress::default());
         self.send(Message::Saved(Written::Edit("x".into()), out));
     }
 
@@ -99,7 +99,7 @@ impl Run {
 }
 
 fn change(path: PathBuf, f: Field, v: Value) -> Change {
-    Change { path, fields: vec![(f, v)] }
+    Change { path, fields: vec![(f, v)], ..Default::default() }
 }
 
 #[test]
@@ -194,7 +194,7 @@ fn outside_changes_show_up_and_keep_typed_edits() {
     r.send(Message::Edit(Field::Album, "Mine".into()));
     wav(&r.path("e.wav"), vec![(Field::Title, text("Five"))]);
     let c = change(r.path("a.wav"), Field::Title, text("Changed outside"));
-    edit::apply(&[c], r.dir.path(), &Progress::default());
+    edit::apply(&[c], &Saving::within(r.dir.path()), &Progress::default());
     r.send(Message::FolderChanged);
     assert_eq!(r.shown().len(), 4);
     assert_eq!(r.app.shared(Field::Title), Shared::Same("Changed outside".into()));
@@ -247,7 +247,7 @@ fn sorting_puts_empty_values_last_both_ways() {
     let mut r = Run::new();
     let c = change(r.path("b.wav"), Field::Track, Value::Number(Some(10)));
     let d = change(r.path("c.wav"), Field::Track, Value::Number(Some(9)));
-    edit::apply(&[c, d], r.dir.path(), &Progress::default());
+    edit::apply(&[c, d], &Saving::within(r.dir.path()), &Progress::default());
     r.send(Message::FolderChanged);
     r.send(Message::SortBy(Field::Track));
     assert_eq!(r.shown(), ["c.wav", "b.wav", "a.wav"]);
@@ -262,7 +262,7 @@ fn an_undo_that_fails_can_be_tried_again() {
     let step = vec![c("a.wav"), c("gone.wav")];
     r.app.undo.push(("x".into(), step.clone()));
     let _ = r.app.update(Message::Undo);
-    let out = edit::apply(&step, r.dir.path(), &Progress::default());
+    let out = edit::apply(&step, &Saving::within(r.dir.path()), &Progress::default());
     r.send(Message::Saved(Written::Undo("x".into(), step.clone()), out));
     assert_eq!(r.app.undo.last().map(|(_, c)| c.clone()), Some(step[1..].to_vec()));
     assert_eq!(r.app.failed.len(), 1);
@@ -314,4 +314,63 @@ fn dragging_a_divider_moves_width_between_two_columns() {
     r.send(Message::SetMode(Mode::Music));
     r.send(Message::ResetColumns);
     assert_eq!(r.app.widths(), start);
+}
+
+#[test]
+fn each_type_has_its_own_history() {
+    let mut r = Run::new();
+    let dir = r.dir.path().to_path_buf();
+    assert_eq!((r.app.mode, r.app.settings.folders(Mode::Music)), (Mode::Music, &vec![dir.clone()]), "mostly music");
+    r.send(Message::Home);
+    assert!(r.app.folder.is_none() && r.app.picked.is_none());
+    r.send(Message::Choose(Some(Mode::Books)));
+    r.send(Message::Open(dir.clone(), Some(Mode::Books)));
+    assert_eq!((r.app.mode, r.shown()), (Mode::Books, vec!["d.wav".to_string()]));
+    r.send(Message::Forget(Mode::Music, dir.clone()));
+    assert!(r.app.settings.folders(Mode::Music).is_empty());
+    assert_eq!(r.app.settings.folders(Mode::Books), &vec![dir.clone()]);
+
+    // A folder that can't be opened (disk not plugged in) stays listed.
+    r.send(Message::Open(dir.join("gone"), Some(Mode::Books)));
+    r.send(Message::WatchFailed("gone".into()));
+    assert!(r.app.folder.is_none() && r.app.note.as_ref().is_some_and(|(n, _)| n.starts_with("Can't open")));
+    assert_eq!(r.app.picked, Some(Mode::Books));
+
+    // From before there were types: under both.
+    let s = Settings::parse(r#"{"light":true,"recent":["/a","/b"]}"#);
+    assert_eq!((s.folders(Mode::Music).len(), s.folders(Mode::Books).len(), s.folders(Mode::Video).len()), (2, 2, 0));
+    let again = Settings::parse(&serde_json::to_string(&s).unwrap());
+    assert_eq!(again.folders(Mode::Music), s.folders(Mode::Music));
+}
+
+#[test]
+fn renaming_a_book_sets_names_titles_and_numbers() {
+    let mut r = Run::new();
+    for n in ["Dune Ep 10.wav", "Dune Ep 9.wav", "Intro.wav"] {
+        wav(&r.path(n), vec![(Field::Album, text("Dune")), (Field::Genres, list("Audiobook"))]);
+    }
+    std::fs::remove_file(r.path("d.wav")).unwrap();
+    r.send(Message::Open(r.dir.path().into(), Some(Mode::Books)));
+    r.send(Message::OpenRename);
+    let d = r.app.renaming.clone().unwrap();
+    assert_eq!(d.files.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(), ["", "9", "10"]);
+    assert_eq!((d.pattern.as_str(), d.problems(), d.books), ("Dune Ep ##", 1, 1));
+    r.send(Message::RenameFiles);
+    assert!(r.app.job.is_none(), "one has no number");
+    r.send(Message::RenameSkip(0));
+    r.send(Message::RenamePattern("Dune ###".into()));
+    r.app.selected = BTreeSet::from([r.path("Dune Ep 9.wav")]);
+    let changes = r.app.renaming.as_ref().unwrap().changes();
+    r.write(Message::RenameFiles, changes);
+    assert_eq!(r.shown(), ["Dune 009.wav", "Dune 010.wav", "Intro.wav"]);
+    assert_eq!(r.app.selected, BTreeSet::from([r.path("Dune 009.wav")]));
+    let t = r.app.entries.iter().find(|e| e.path == r.path("Dune 009.wav")).unwrap().tags.clone();
+    assert_eq!((t.title.as_deref(), t.track), (Some("Dune 009"), Some(9)));
+
+    let (what, step) = r.app.undo.last().cloned().unwrap();
+    let _ = r.app.update(Message::Undo);
+    let out = edit::apply(&step, &Saving::within(r.dir.path()), &Progress::default());
+    r.send(Message::Saved(Written::Undo(what, step), out));
+    assert_eq!(r.shown(), ["Dune Ep 10.wav", "Dune Ep 9.wav", "Intro.wav"]);
+    assert!(r.app.entries.iter().all(|e| e.tags.title.is_none() && e.tags.track.is_none() || e.file_name().len() == 5));
 }
