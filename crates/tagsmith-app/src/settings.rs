@@ -13,6 +13,9 @@ pub struct Settings {
     pub light: bool,
     /// Folders opened before, newest first.
     pub recent: Vec<PathBuf>,
+    /// Relative column widths of the file list; empty = the defaults.
+    pub music_columns: Vec<f32>,
+    pub book_columns: Vec<f32>,
 }
 
 fn file() -> Option<PathBuf> {

@@ -18,6 +18,12 @@ use crate::theme::{self, BODY, SMALL, TITLE};
 const NAMES_W: f32 = 270.0;
 const FORM_W: f32 = 340.0;
 const ROW_H: f32 = 32.0;
+/// Padding at both ends of a table row.
+const CELL_PAD: f32 = 8.0;
+/// Room for the scrollbar beside a list.
+const SCROLL_PAD: f32 = 12.0;
+/// The draggable strip at a column's right edge.
+const GRIP: f32 = 11.0;
 
 type El<'a> = Element<'a, Message>;
 
@@ -89,7 +95,7 @@ fn vlist<'a>(
             col = col.push(container(draw(i)).height(ROW_H));
         }
         col = col.push(space().height((n - last) as f32 * ROW_H));
-        scrollable(col.width(Length::Fill).padding(Padding::ZERO.right(12)))
+        scrollable(col.width(Length::Fill).padding(Padding::ZERO.right(SCROLL_PAD)))
             .on_scroll(move |v| scrolled(v.absolute_offset().y))
             .direction(vscroll())
             .style(theme::scroll)
@@ -300,20 +306,6 @@ fn files_pane(app: &App) -> El<'_> {
         }
         col = col.push(chips.wrap());
     }
-    let mut head = Row::new().spacing(8).padding(Padding::from([0, 8]).right(20));
-    for (f, w) in app.mode.columns() {
-        let name = if *f == Field::Track { "#" } else { app.mode.label(*f) };
-        let mut r = row![line(name, SMALL).font(theme::MEDIUM)].spacing(4).align_y(Alignment::Center);
-        if let Some((_, down)) = app.sort.filter(|(s, _)| s == f) {
-            r = r.push(icon(if down { Icon::ChevronDown } else { Icon::ChevronUp }, 12.0));
-        }
-        let b = button(r).padding([4, 0]).width(Length::Fill).style(|_, s| button::Style {
-            text_color: if s == button::Status::Hovered { theme::t().foreground } else { theme::t().muted_fg },
-            ..Default::default()
-        });
-        head = head.push(container(b.on_press(Message::SortBy(*f))).clip(true).width(Length::FillPortion(*w)));
-    }
-    col = col.push(head);
     if app.shown.is_empty() {
         let why = match (app.entries.is_empty(), app.mode) {
             (true, _) => "No music or audiobook files in this folder",
@@ -323,18 +315,65 @@ fn files_pane(app: &App) -> El<'_> {
         };
         return col.push(center(text(why).size(BODY).color(k.muted_fg))).width(Length::Fill).into();
     }
-    col.push(vlist(app.shown.len(), app.table_offset, Message::TableScrolled, move |i| {
-        let e = &app.entries[app.shown[i]];
-        file_row(app, e, i)
+    col.push(responsive(move |size| {
+        // Row padding, and the strip kept for the scrollbar.
+        let room = (size.width - 2.0 * CELL_PAD - SCROLL_PAD).max(1.0);
+        let widths = app.widths();
+        let scale = room / widths.iter().sum::<f32>();
+        let px: Vec<f32> = widths.iter().map(|w| w * scale).collect();
+        let head = table_head(app, &px, scale);
+        let rows = vlist(app.shown.len(), app.table_offset, Message::TableScrolled, move |i| {
+            file_row(app, &app.entries[app.shown[i]], i, &px)
+        });
+        column![head, rows].spacing(4).into()
     }))
     .width(Length::Fill)
     .into()
 }
 
-fn file_row<'a>(app: &App, e: &'a Entry, i: usize) -> El<'a> {
+/// Column names (click sorts) with dividers to drag.
+fn table_head<'a>(app: &'a App, px: &[f32], scale: f32) -> El<'a> {
     let k = theme::t();
-    let mut r = Row::new().spacing(8).height(Length::Fill).align_y(Alignment::Center);
-    for (f, w) in app.mode.columns() {
+    let mut head = Row::new().height(Length::Fill).align_y(Alignment::Center);
+    for (i, (f, _)) in app.mode.columns().iter().enumerate() {
+        let name = if *f == Field::Track { "#" } else { app.mode.label(*f) };
+        let mut r = row![line(name, 13.0).font(theme::SEMIBOLD)].spacing(4).align_y(Alignment::Center);
+        if let Some((_, down)) = app.sort.filter(|(s, _)| s == f) {
+            r = r.push(icon(if down { Icon::ChevronDown } else { Icon::ChevronUp }, 12.0).color(k.primary));
+        }
+        let b = button(r.height(Length::Fill)).padding(0).width(Length::Fill).height(Length::Fill).style(|_, s| {
+            let hovered = matches!(s, button::Status::Hovered | button::Status::Pressed);
+            let k = theme::t();
+            button::Style { text_color: if hovered { k.primary } else { k.foreground }, ..Default::default() }
+        });
+        let mut cell = row![container(b.on_press(Message::SortBy(*f))).clip(true).width(Length::Fill)];
+        if i + 1 < px.len() {
+            let dragged = app.drag.as_ref().is_some_and(|d| d.column == i);
+            let color = if dragged { k.primary } else { theme::a(k.foreground, 0.3) };
+            let bar = container(space()).width(if dragged { 2 } else { 1 }).height(16).style(move |_| container::Style {
+                background: Some(color.into()),
+                ..Default::default()
+            });
+            cell = cell.push(
+                mouse_area(center(bar).width(GRIP))
+                    .interaction(iced::mouse::Interaction::ResizingHorizontally)
+                    .on_press(Message::ResizeColumn(i, scale))
+                    .on_double_click(Message::ResetColumns),
+            );
+        }
+        head = head.push(container(cell).width(px[i]));
+    }
+    container(head.padding(Padding::from([0.0, CELL_PAD])))
+        .width(Length::Fill)
+        .height(ROW_H)
+        .style(theme::table_head)
+        .into()
+}
+
+fn file_row<'a>(app: &App, e: &'a Entry, i: usize, px: &[f32]) -> El<'a> {
+    let k = theme::t();
+    let mut r = Row::new().height(Length::Fill).align_y(Alignment::Center);
+    for ((f, _), w) in app.mode.columns().iter().zip(px) {
         let s = names::to_text(&e.tags.get(*f));
         let cell: El = match (*f, s.is_empty()) {
             (Field::Title, _) if e.error.is_some() => row![
@@ -349,12 +388,13 @@ fn file_row<'a>(app: &App, e: &'a Entry, i: usize) -> El<'a> {
             (Field::Title, false) => line(s, BODY).into(),
             _ => line(s, 13.0).color(theme::a(k.foreground, 0.75)).into(),
         };
-        r = r.push(container(cell).clip(true).width(Length::FillPortion(*w)));
+        let inner = container(cell).clip(true).width(Length::Fill);
+        r = r.push(container(inner).padding(Padding::ZERO.right(GRIP)).width(*w));
     }
     button(r)
-        .padding([0, 8])
+        .padding([0.0, CELL_PAD])
         .height(ROW_H - 2.0)
-        .style(theme::btn_row(app.selected.contains(&e.path)))
+        .style(theme::btn_file(app.selected.contains(&e.path), i % 2 == 1))
         .on_press(Message::RowClicked(i))
         .into()
 }

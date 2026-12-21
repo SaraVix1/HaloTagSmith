@@ -402,6 +402,28 @@ pub fn btn_row(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Sty
     }
 }
 
+/// A row of the file list: every other one is shaded.
+pub fn btn_file(selected: bool, odd: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let mut style = btn_row(selected)(theme, status);
+        if odd && style.background.is_none() {
+            style.background = Some(a(t().muted, if t().dark { 0.28 } else { 0.55 }).into());
+        }
+        style
+    }
+}
+
+/// The band behind the column headers.
+pub fn table_head(_: &Theme) -> container::Style {
+    let k = t();
+    container::Style {
+        background: Some(if k.dark { hex(0x2e2e2e) } else { hex(0xe2e6ea) }.into()),
+        text_color: Some(k.foreground),
+        border: no_border(R_SM),
+        ..container::Style::default()
+    }
+}
+
 /// An input whose value will be written on save.
 pub fn input_edited(theme: &Theme, status: text_input::Status) -> text_input::Style {
     let k = t();

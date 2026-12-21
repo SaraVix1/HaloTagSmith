@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use iced::keyboard::{self, Modifiers};
 use iced::widget::{image, text_editor};
-use iced::{window, Subscription, Task};
+use iced::{mouse, window, Subscription, Task};
 use tagsmith_core::edit::{self, Change, Outcome, FRONT_COVER};
 use tagsmith_core::folder::{self, Entry, FieldOrder, Filters, Progress};
 use tagsmith_core::{names, watch, Field, Value};
@@ -45,6 +45,12 @@ pub enum Message {
     RowClicked(usize),
     SelectAll,
     TableScrolled(f32),
+    /// A divider in the header was pressed: the column left of it, and how many
+    /// pixels a width of 1 is.
+    ResizeColumn(usize, f32),
+    ResizeTo(f32),
+    ResizeDone,
+    ResetColumns,
     NamesScrolled(f32),
 
     Edit(Field, String),
@@ -104,6 +110,18 @@ pub struct Job {
     pub progress: Arc<Progress>,
 }
 
+/// A column divider being dragged.
+#[derive(Debug, Clone)]
+pub struct Drag {
+    pub column: usize,
+    scale: f32,
+    from: Option<f32>,
+    widths: Vec<f32>,
+}
+
+/// Columns can't get narrower than this (pixels).
+const MIN_COLUMN: f32 = 36.0;
+
 pub struct App {
     pub settings: Settings,
     pub folder: Option<PathBuf>,
@@ -133,6 +151,7 @@ pub struct App {
     pub selected: BTreeSet<PathBuf>,
     anchor: Option<PathBuf>,
     pub table_offset: f32,
+    pub drag: Option<Drag>,
 
     // Right: the form for the selected files.
     pub form: Vec<(Field, Shared)>,
@@ -190,6 +209,7 @@ impl App {
             selected: BTreeSet::new(),
             anchor: None,
             table_offset: 0.0,
+            drag: None,
             form: Vec::new(),
             edits: BTreeMap::new(),
             row_edits: BTreeMap::new(),
@@ -224,6 +244,24 @@ impl App {
 
     pub fn chosen(&self) -> Option<&BTreeSet<String>> {
         self.filters.get(&FieldOrder(self.filter_field)).filter(|c| !c.is_empty())
+    }
+
+    /// Relative widths of the file list's columns.
+    pub fn widths(&self) -> Vec<f32> {
+        let columns = self.mode.columns();
+        let saved = match self.mode {
+            Mode::Music => &self.settings.music_columns,
+            Mode::Books => &self.settings.book_columns,
+        };
+        let usable = saved.len() == columns.len() && saved.iter().all(|w| w.is_finite() && *w > 0.0);
+        if usable { saved.clone() } else { columns.iter().map(|(_, w)| *w).collect() }
+    }
+
+    fn set_widths(&mut self, widths: Vec<f32>) {
+        match self.mode {
+            Mode::Music => self.settings.music_columns = widths,
+            Mode::Books => self.settings.book_columns = widths,
+        }
     }
 
     /// The selected files, in table order.
@@ -429,6 +467,31 @@ impl App {
                 return self.refresh_form();
             }
             Message::TableScrolled(y) => self.table_offset = y,
+            Message::ResizeColumn(column, scale) => {
+                self.drag = Some(Drag { column, scale, from: None, widths: self.widths() });
+            }
+            Message::ResizeTo(x) => {
+                let Some(d) = &mut self.drag else { return Task::none() };
+                let from = *d.from.get_or_insert(x);
+                // What one column gains, its neighbour gives: the list always
+                // fits the window.
+                let (a, b) = (d.widths[d.column], d.widths[d.column + 1]);
+                let min = (MIN_COLUMN / d.scale).min(a).min(b);
+                let by = ((x - from) / d.scale).clamp(min - a, b - min);
+                let mut widths = d.widths.clone();
+                widths[d.column] = a + by;
+                widths[d.column + 1] = b - by;
+                self.set_widths(widths);
+            }
+            Message::ResizeDone => {
+                self.drag = None;
+                self.settings.save();
+            }
+            Message::ResetColumns => {
+                self.drag = None;
+                self.set_widths(Vec::new());
+                self.settings.save();
+            }
             Message::NamesScrolled(y) => self.names_offset = y,
 
             // ── Form ──
@@ -898,6 +961,13 @@ impl App {
         let mut all = vec![events, window::close_requests().map(|_| Message::CloseWindow)];
         if let Some(f) = &self.folder {
             all.push(Subscription::run_with(f.clone(), |f| watch_folder(f.clone())));
+        }
+        if self.drag.is_some() {
+            all.push(iced::event::listen_with(|event, _, _| match event {
+                iced::Event::Mouse(mouse::Event::CursorMoved { position }) => Some(Message::ResizeTo(position.x)),
+                iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => Some(Message::ResizeDone),
+                _ => None,
+            }));
         }
         if self.job.as_ref().is_some_and(|j| !j.quiet) {
             all.push(iced::time::every(std::time::Duration::from_millis(100)).map(|_| Message::Tick));

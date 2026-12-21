@@ -10,6 +10,7 @@ Add a line under the top heading (the version `dev` carries) with every change a
 - Filter by any field, tick a group of names (**Similar** finds other spellings) and rename them all at once.
 - Edit any number of selected files together, swap covers for songs or whole albums, and set the title and number of each song or chapter in one list.
 - MP3s with a malformed date in their tags open and can be edited; the date is corrected when you save them. Full dates in older (ID3v2.3) tags are kept.
+- Drag the dividers in the list's header to resize columns (double-click one to reset); the widths are remembered.
 - Undo any save, see changes made outside Tagsmith by themselves, and pick a light or dark theme.
 
 ## 0.1.0

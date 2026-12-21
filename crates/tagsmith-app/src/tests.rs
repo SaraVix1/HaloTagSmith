@@ -290,3 +290,28 @@ fn saves_exactly_what_the_form_shows() {
     assert_eq!(["a.wav", "b.wav", "c.wav", "d.wav"].map(has_cover), [true, true, true, false]);
     assert!(edit::stage_cover(&r.path("a.wav"), r.dir.path()).is_err(), "not a picture");
 }
+
+#[test]
+fn dragging_a_divider_moves_width_between_two_columns() {
+    let mut r = Run::new();
+    let start = r.app.widths();
+    r.send(Message::ResizeColumn(1, 20.0)); // 20 px per unit
+    r.send(Message::ResizeTo(300.0));
+    r.send(Message::ResizeTo(340.0));
+    let w = r.app.widths();
+    assert_eq!((w[1], w[2]), (start[1] + 2.0, start[2] - 2.0));
+    // Far past the neighbour: it keeps its minimum, and the total stays.
+    r.send(Message::ResizeTo(9000.0));
+    let w = r.app.widths();
+    assert!((w[2] - 36.0 / 20.0).abs() < 0.001);
+    assert!((w.iter().sum::<f32>() - start.iter().sum::<f32>()).abs() < 0.001);
+    r.send(Message::ResizeDone);
+    r.send(Message::ResizeTo(0.0));
+    assert_eq!(r.app.widths(), w, "released: the mouse no longer resizes");
+    // Each mode has its own widths.
+    r.send(Message::SetMode(Mode::Books));
+    assert_eq!(r.app.widths()[1], Mode::Books.columns()[1].1);
+    r.send(Message::SetMode(Mode::Music));
+    r.send(Message::ResetColumns);
+    assert_eq!(r.app.widths(), start);
+}

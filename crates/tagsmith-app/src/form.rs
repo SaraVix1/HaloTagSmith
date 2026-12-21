@@ -41,11 +41,15 @@ impl Mode {
         Field::ALL.into_iter().filter(move |f| !self.main().contains(f))
     }
 
-    pub fn columns(self) -> &'static [(Field, u16)] {
+    pub fn columns(self) -> &'static [(Field, f32)] {
         use Field::*;
         match self {
-            Mode::Music => &[(Track, 1), (Title, 6), (Artists, 5), (Album, 5), (Composers, 4), (Genres, 3), (Year, 2)],
-            Mode::Books => &[(Track, 1), (Title, 5), (Album, 5), (Artists, 4), (Narrator, 4), (Series, 4), (Year, 2)],
+            Mode::Music => {
+                &[(Track, 1.2), (Title, 6.0), (Artists, 5.0), (Album, 5.0), (Composers, 4.0), (Genres, 3.0), (Year, 2.0)]
+            }
+            Mode::Books => {
+                &[(Track, 1.2), (Title, 6.0), (Album, 5.0), (Artists, 4.0), (Narrator, 4.0), (Series, 4.0), (Year, 2.0)]
+            }
         }
     }
 
