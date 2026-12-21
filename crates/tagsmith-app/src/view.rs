@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 use iced::widget::{
     button, center, checkbox, column, container, image, mouse_area, opaque, pick_list, progress_bar, responsive, row,
-    scrollable, space, stack, text, text_editor, text_input, tooltip, Column, Row,
+    scrollable, space, stack, text, text_editor, text_input, tooltip, Column, Row, slider,
 };
 use iced::{Alignment, ContentFit, Element, Length, Padding};
 use tagsmith_core::folder::{Entry, FieldOrder};
@@ -490,16 +490,24 @@ fn form_pane(app: &App) -> El<'_> {
         return container(center(help)).width(FORM_W).style(theme::sidebar).into();
     };
 
+    // Name and player stay in sight above the scrolling fields.
+    let mut top = Column::new().spacing(6).width(Length::Fill).padding(Padding::new(14.0).bottom(0));
     let mut col = Column::new().spacing(10);
     let heading = if n == 1 { first.file_name() } else { format!("{} selected", count(n)) };
-    col = col.push(text(heading).size(BODY).font(theme::SEMIBOLD).wrapping(text::Wrapping::WordOrGlyph));
+    top = top.push(text(heading).size(BODY).font(theme::SEMIBOLD).wrapping(text::Wrapping::WordOrGlyph));
     if let Some(e) = &first.error {
         col = col.push(text(format!("Can't read this file's tags: {e}")).size(SMALL).color(k.destructive));
         if n == 1 {
-            return container(col).width(FORM_W).height(Length::Fill).padding(14).style(theme::sidebar).into();
+            return container(column![top, col.padding(14)]).width(FORM_W).height(Length::Fill).style(theme::sidebar).into();
         }
     }
     col = col.push(cover(app));
+    if let Some(bar) = listen(app, n) {
+        top = top.push(bar);
+    }
+    if let Some(stem) = app.file_stem() {
+        col = col.push(file_name(app, stem));
+    }
 
     // With several files, title and number are per file (below).
     let own = |f: &Field| n > 1 && (*f == Field::Title || *f == app.mode.number());
@@ -563,7 +571,76 @@ fn form_pane(app: &App) -> El<'_> {
         }
         bottom = bottom.push(save_choice(app));
     }
-    container(column![body.height(Length::Fill), bottom.push(foot)]).width(FORM_W).style(theme::sidebar).into()
+    container(column![top, body.height(Length::Fill), bottom.push(foot)]).width(FORM_W).style(theme::sidebar).into()
+}
+
+/// Hear what the file is: play / pause, position, time. With several files,
+/// each has its own button in the list below; the bar shows the one that plays.
+fn listen(app: &App, n: usize) -> Option<El<'_>> {
+    let now = app.player.now();
+    let first = app.targets().next()?;
+    if app.mode == Mode::Video || (n > 1 && now.path.is_none()) {
+        return None;
+    }
+    let path = now.path.clone().unwrap_or_else(|| first.path.clone());
+    if !crate::player::can_play(&path) {
+        return Some(muted("Opus files can't be played here yet.").into());
+    }
+    let length = now.length.map_or(0.0, |d| d.as_secs_f32());
+    let at = app.listen_to.unwrap_or(now.position.as_secs_f32()).min(length.max(now.position.as_secs_f32()));
+    let bar: El = match length > 0.0 {
+        true => slider(0.0..=length, at, Message::ListenTo).step(0.5_f32).on_release(Message::ListenFrom).style(theme::slider).into(),
+        false => space().width(Length::Fill).into(),
+    };
+    let time = match length > 0.0 {
+        true => format!("{} / {}", clock(at), clock(length)),
+        false if now.playing => clock(at),
+        false => "Listen".into(),
+    };
+    let play = play_button(&now, path.clone());
+    let controls = match now.path.is_some() {
+        true => row![play, bar, muted(time)],
+        false => row![play, muted(time)],
+    };
+    let controls = controls.spacing(8).align_y(Alignment::Center);
+    let mut col = column![controls].spacing(2);
+    if n > 1 {
+        col = col.push(container(line(folder_name(&path), SMALL).color(theme::t().muted_fg)).clip(true));
+    }
+    if let Some(e) = now.error {
+        col = col.push(text(e).size(SMALL).color(theme::t().destructive));
+    }
+    Some(col.into())
+}
+
+fn play_button<'a>(now: &crate::player::Now, path: std::path::PathBuf) -> El<'a> {
+    match now.playing && now.path.as_ref() == Some(&path) {
+        true => icon_button(Icon::Pause, "Pause (Space)", Message::Listen(path)),
+        false => icon_button(Icon::Play, "Play (Space)", Message::Listen(path)),
+    }
+}
+
+fn clock(seconds: f32) -> String {
+    let s = seconds as u64;
+    match s / 3600 {
+        0 => format!("{}:{:02}", s / 60, s % 60),
+        h => format!("{h}:{:02}:{:02}", s / 60 % 60, s % 60),
+    }
+}
+
+fn file_name(app: &App, stem: String) -> El<'_> {
+    let mut head = row![muted("File name"), space().width(Length::Fill)].align_y(Alignment::Center).height(20);
+    if app.title_file().is_some() {
+        head = head.push(small_icon(Icon::Pencil, "Same as the title", Message::FileFromTitle));
+    }
+    let edited = app.file_edit.is_some();
+    if edited {
+        head = head.push(small_icon(Icon::RotateCcw, "Undo this edit", Message::EditFileName(stem.clone())));
+    }
+    let ext = app.targets().next().and_then(|e| e.path.extension()).map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let value = app.file_edit.as_deref().unwrap_or(&stem);
+    let field = input("", value, edited).on_input(Message::EditFileName).on_submit(Message::Save);
+    column![head, row![field, muted(ext)].spacing(6).align_y(Alignment::Center)].spacing(2).into()
 }
 
 fn field(app: &App, f: Field) -> El<'_> {
@@ -578,7 +655,7 @@ fn field(app: &App, f: Field) -> El<'_> {
     let mut head = row![muted(app.mode.label(f))].align_y(Alignment::Center).height(20);
     head = head.push(space().width(Length::Fill));
     if f == Field::Title && app.file_title().is_some() {
-        head = head.push(small_icon(Icon::Film, "Use the file name", Message::TitleFromFile));
+        head = head.push(small_icon(Icon::FilePen, "Same as the file name", Message::TitleFromFile));
     }
     if edited {
         head = head.push(small_icon(Icon::RotateCcw, "Undo this edit", Message::RevertField(f)));
@@ -734,6 +811,7 @@ fn per_file(app: &App, n: usize) -> El<'_> {
     if n > MAX_ROWS {
         return col.push(muted(format!("Select up to {MAX_ROWS} files to edit their titles and numbers here."))).into();
     }
+    let now = app.player.now();
     for e in app.targets() {
         let cell = |f: Field, hint: String| {
             let edit = app.row_edits.get(&(e.path.clone(), FieldOrder(f)));
@@ -743,7 +821,13 @@ fn per_file(app: &App, n: usize) -> El<'_> {
                 .on_input(move |s| Message::EditRow(path.clone(), f, s))
                 .on_submit(Message::Save)
         };
-        col = col.push(row![cell(app.mode.number(), "#".into()).width(48), cell(Field::Title, e.file_name())].spacing(6));
+        let fields = row![cell(app.mode.number(), "#".into()).width(48), cell(Field::Title, "No title".into())].spacing(6);
+        let name = container(line(e.file_name(), SMALL).color(theme::t().muted_fg)).clip(true).width(Length::Fill);
+        let mut head = row![name].align_y(Alignment::Center);
+        if app.mode != Mode::Video && crate::player::can_play(&e.path) {
+            head = head.push(play_button(&now, e.path.clone()));
+        }
+        col = col.push(column![head, fields].spacing(1));
     }
     col.into()
 }

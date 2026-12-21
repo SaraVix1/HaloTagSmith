@@ -119,7 +119,14 @@ pub fn apply(changes: &[Change], saving: &Saving, progress: &Progress) -> Outcom
         progress.done.fetch_add(1, Ordering::Relaxed);
     }
     // All at once, since files can take over each other's names.
+    let beside: Vec<_> = renames.iter().filter(|(f, _)| video::is_video(f)).flat_map(|(f, t)| rename::subtitles(f, t)).collect();
     let failed = rename::move_all(&renames);
+    // With their video, also on undo. (Not when that kept its name.)
+    let beside: Vec<_> = beside.into_iter().filter(|(f, _)| f.exists()).collect();
+    let kept = |f: &Path| failed.iter().any(|(v, _)| rename::subtitles(v, v).iter().any(|(s, _)| s == f));
+    let beside: Vec<_> = beside.into_iter().filter(|(f, _)| !kept(f)).collect();
+    let mut failed = failed;
+    failed.extend(rename::move_all(&beside));
     for (from, to) in renames {
         if failed.iter().any(|(p, _)| *p == from) {
             continue;

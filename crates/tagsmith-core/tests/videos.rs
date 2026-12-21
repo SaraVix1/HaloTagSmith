@@ -301,3 +301,22 @@ fn a_poster_under_any_name_is_the_cover() {
     assert_eq!(write(Field::Cover, new), Some(std::fs::read(&b).unwrap()));
     assert_eq!(write(Field::Cover, Value::Pictures(vec![])), None, "the old poster is gone too");
 }
+
+#[test]
+fn renaming_takes_the_subtitles_along_and_undo_brings_them_back() {
+    let d = tempfile::tempdir().unwrap();
+    let old = d.path().join("Old.mkv");
+    if !make(&old, &[]) {
+        return;
+    }
+    std::fs::write(d.path().join("Old.en.srt"), "1").unwrap();
+    let new = d.path().join("New.mkv");
+    let change = Change { path: old.clone(), rename: Some(new.clone()), ..Default::default() };
+    let saving = Saving::within(d.path());
+    let out = edit::apply(&[change], &saving, &Progress::default());
+    assert!(out.failed.is_empty(), "{:?}", out.failed);
+    assert!(new.exists() && d.path().join("New.en.srt").exists() && !d.path().join("Old.en.srt").exists());
+    let out = edit::apply(&out.undo, &saving, &Progress::default());
+    assert!(out.failed.is_empty(), "{:?}", out.failed);
+    assert!(old.exists() && d.path().join("Old.en.srt").exists());
+}

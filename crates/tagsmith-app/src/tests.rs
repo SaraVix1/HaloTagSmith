@@ -468,3 +468,47 @@ fn track_names_follow_the_title() {
     assert_eq!(names(&r), owned(&[(1, "a - Tamil"), (3, "a - English")]));
     assert_eq!(r.app.file_title(), None);
 }
+
+#[test]
+fn the_file_name_is_edited_with_the_tags() {
+    let mut r = Run::new();
+    r.select(&["a.wav"]);
+    r.send(Message::EditFileName("b".into()));
+    assert!(r.app.changes().is_err(), "b.wav is there already");
+    r.send(Message::EditFileName("x/y".into()));
+    assert!(r.app.changes().is_err());
+    r.send(Message::EditFileName("a".into()));
+    assert!(!r.app.dirty());
+    r.send(Message::Edit(Field::Title, "First: one?".into()));
+    r.send(Message::FileFromTitle);
+    assert_eq!(r.app.file_edit.as_deref(), Some("First - one"));
+    let changes = r.app.changes().unwrap();
+    r.write(Message::Save, changes);
+    assert!(r.path("First - one.wav").exists() && !r.path("a.wav").exists());
+    assert!(!r.app.dirty() && r.app.file_stem().as_deref() == Some("First - one"), "still selected");
+    let undo = r.app.undo.last().unwrap().1.clone();
+    let _ = r.app.update(Message::Undo);
+    let out = edit::apply(&undo, &Saving::within(r.dir.path()), &Progress::default());
+    r.send(Message::Saved(Written::Undo("x".into(), undo), out));
+    assert!(r.path("a.wav").exists());
+    assert_eq!(r.app.file_stem().as_deref(), Some("a"));
+}
+
+#[test]
+fn it_plays_only_what_is_selected() {
+    let mut r = Run::new();
+    r.select(&["a.wav", "b.wav"]);
+    r.send(Message::Listen(r.path("b.wav")));
+    // (Whether there is a sound device doesn't matter here.)
+    assert_eq!(r.app.player.now().path, Some(r.path("b.wav")));
+    r.select(&["a.wav"]);
+    assert_eq!(r.app.player.now().path, None);
+    // Saving closes the file and opens it again, under its new name.
+    r.send(Message::Listen(r.path("a.wav")));
+    r.send(Message::EditFileName("z".into()));
+    let changes = r.app.changes().unwrap();
+    r.write(Message::Save, changes);
+    assert_eq!(r.app.player.now().path, Some(r.path("z.wav")));
+    r.send(Message::Home);
+    assert_eq!(r.app.player.now().path, None);
+}

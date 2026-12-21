@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use iced::keyboard::{self, Modifiers};
 use iced::widget::{image, text_editor};
@@ -14,6 +15,7 @@ use tagsmith_core::{names, rename, watch, Field, Value};
 
 use crate::form::{shared, Mode, Shared};
 use crate::online::{self, Answer, Ask, Choice, Language};
+use crate::player::{self, Player};
 use crate::settings::{covers_dir, journals_dir, Settings};
 use crate::theme;
 
@@ -73,6 +75,11 @@ pub enum Message {
     ToggleMore,
     PickCover,
     CoverPicked(Result<(PathBuf, Vec<u8>), String>),
+    /// Play this file, or pause / go on when it is the loaded one.
+    Listen(PathBuf),
+    /// The position bar is dragged (seconds) / let go.
+    ListenTo(f32),
+    ListenFrom,
     // Covers online. The number tells an answer for a closed dialog or an
     // earlier search from the current one.
     OpenOnline,
@@ -103,6 +110,10 @@ pub enum Message {
     EditTrack(u64, String),
     /// Whether track names follow a changed title.
     TracksFollow(bool),
+    /// New name of the one selected file, without extension.
+    EditFileName(String),
+    /// File name = the title.
+    FileFromTitle,
     /// Title = the file's name.
     TitleFromFile,
     SaveDirectly(bool),
@@ -294,10 +305,17 @@ pub struct App {
     pub whole_album: bool,
     /// New names of video tracks, by track number.
     pub track_edits: BTreeMap<u64, String>,
+    /// See `Message::EditFileName`.
+    pub file_edit: Option<String>,
     /// The old title in the other track names changes with the title.
     pub tracks_follow: bool,
     pub renaming: Option<Renaming>,
     pub online: Option<Online>,
+    pub player: Player,
+    /// Where the position bar is being dragged to.
+    pub listen_to: Option<f32>,
+    /// The file being saved goes on playing after that.
+    listen_again: Option<(PathBuf, Duration, bool)>,
     pub searches: u64,
 
     pub job: Option<Job>,
@@ -360,9 +378,13 @@ impl App {
             cover_edit: None,
             whole_album: false,
             track_edits: BTreeMap::new(),
+            file_edit: None,
             tracks_follow: true,
             renaming: None,
             online: None,
+            player: Player::default(),
+            listen_to: None,
+            listen_again: None,
             searches: 0,
             job: None,
             rescan: false,
@@ -408,7 +430,7 @@ impl App {
     }
 
     pub fn dirty(&self) -> bool {
-        !self.edits.is_empty() || !self.row_edits.is_empty() || self.cover_edit.is_some() || !self.track_edits.is_empty()
+        !self.edits.is_empty() || !self.row_edits.is_empty() || self.cover_edit.is_some() || !self.track_edits.is_empty() || self.file_edit.is_some()
     }
 
     pub fn chosen(&self) -> Option<&BTreeSet<String>> {
@@ -665,6 +687,13 @@ impl App {
                     's' => self.update(Message::Save),
                     'o' => self.update(Message::ShowFolders(true)),
                     'a' => self.update(Message::SelectAll),
+                    ' ' => {
+                        let first = self.listenable().next().map(|e| e.path.clone());
+                        match self.player.now().path.or(first) {
+                            Some(p) => self.update(Message::Listen(p)),
+                            None => Task::none(),
+                        }
+                    }
                     _ => Task::none(),
                 };
             }
@@ -766,6 +795,22 @@ impl App {
                 }
             }
             Message::CoverPicked(Err(e)) => self.note = Some((e, true)),
+            Message::Listen(path) => {
+                self.listen_to = None;
+                let now = self.player.now();
+                match now.path.as_ref() == Some(&path) && now.error.is_none() {
+                    // (Loaded again after its end.)
+                    true if now.playing => self.player.pause(true),
+                    true if !now.position.is_zero() => self.player.pause(false),
+                    _ => self.player.load(path, Duration::ZERO, true),
+                }
+            }
+            Message::ListenTo(s) => self.listen_to = Some(s),
+            Message::ListenFrom => {
+                if let Some(s) = self.listen_to.take() {
+                    self.player.seek(Duration::from_secs_f32(s.max(0.0)));
+                }
+            }
             Message::OpenOnline => {
                 let Some(first) = self.targets().next() else { return Task::none() };
                 let (title, by) = online::suggest(self.mode, first);
@@ -892,6 +937,14 @@ impl App {
                     false => self.track_edits.insert(id, name),
                 };
             }
+            Message::EditFileName(name) => {
+                self.file_edit = Some(name).filter(|n| self.file_stem().is_some_and(|old| old != *n));
+            }
+            Message::FileFromTitle => {
+                if let Some(name) = self.title_file() {
+                    return self.update(Message::EditFileName(name));
+                }
+            }
             Message::TracksFollow(on) => self.tracks_follow = on,
             Message::TitleFromFile => {
                 if let Some(name) = self.file_title() {
@@ -1005,9 +1058,15 @@ impl App {
                 for c in &outcome.undo {
                     let Some(old) = &c.rename else { continue };
                     renamed += 1;
+                    if let Some((p, ..)) = self.listen_again.as_mut().filter(|(p, ..)| p == old) {
+                        *p = c.path.clone();
+                    }
                     if self.selected.remove(old) {
                         self.selected.insert(c.path.clone());
                     }
+                }
+                if let Some((path, at, playing)) = self.listen_again.take().filter(|(p, ..)| self.selected.contains(p)) {
+                    self.player.load(path, at, playing);
                 }
                 let failed: HashSet<PathBuf> = outcome.failed.iter().map(|(p, _)| p.clone()).collect();
                 match written {
@@ -1168,7 +1227,17 @@ impl App {
         let video = if self.settings.video_direct { SaveMode::Direct } else { SaveMode::Copy };
         let saving = Saving { covers: self.covers.clone(), journals: self.journals.clone(), video };
         let paths: Vec<PathBuf> = changes.iter().map(|c| c.path.clone()).collect();
-        Task::perform(blocking(move || edit::apply(&changes, &saving, &progress)), move |r| {
+        let now = self.player.now();
+        let held = now.path.filter(|p| paths.contains(p));
+        let player = held.is_some().then(|| self.player.clone());
+        self.listen_again = held.map(|p| (p, now.position, now.playing));
+        let work = move || {
+            if let Some(p) = player {
+                p.release();
+            }
+            edit::apply(&changes, &saving, &progress)
+        };
+        Task::perform(blocking(work), move |r| {
             let outcome = r.unwrap_or_else(|e| Outcome {
                 undo: Vec::new(),
                 failed: paths.iter().map(|p| (p.clone(), e.clone())).collect(),
@@ -1197,7 +1266,11 @@ impl App {
                 None => None,
             };
             let tracks = e.tracks.iter().filter_map(named).filter(|(id, n)| !e.tracks.iter().any(|t| t.id == *id && t.name == *n)).collect();
-            out.push(Change { path: e.path.clone(), fields, tracks, rename: None });
+            let rename = match &self.file_edit {
+                Some(name) if self.selected.len() == 1 => Some(rename::to(&e.path, name)?),
+                _ => None,
+            };
+            out.push(Change { path: e.path.clone(), fields, tracks, rename });
         }
         if let Some(c) = &self.cover_edit {
             let pictures = match c {
@@ -1211,7 +1284,7 @@ impl App {
                 out.push(Change { path, fields: vec![(Field::Cover, Value::Pictures(pictures.clone()))], ..Default::default() });
             }
         }
-        out.retain(|c| !c.fields.is_empty() || !c.tracks.is_empty());
+        out.retain(|c| !c.fields.is_empty() || !c.tracks.is_empty() || c.rename.is_some());
         Ok(out)
     }
 
@@ -1245,6 +1318,7 @@ impl App {
         self.row_edits.clear();
         self.cover_edit = None;
         self.track_edits.clear();
+        self.file_edit = None;
         self.tracks_follow = true;
         self.reset_description();
     }
@@ -1360,11 +1434,14 @@ impl App {
             return None;
         }
         let row = self.row_edits.get(&(e.path.clone(), FieldOrder(Field::Title)));
-        let new = row.or_else(|| self.edits.get(&FieldOrder(Field::Title)))?;
+        let title = row.or_else(|| self.edits.get(&FieldOrder(Field::Title)));
+        let file = self.file_edit.as_ref().filter(|_| self.selected.len() == 1);
         let stem = e.path.file_stem().map(|s| s.to_string_lossy().into_owned());
-        let mut old: Vec<String> = e.tags.title.clone().into_iter().chain(stem).collect();
-        old.sort_by_key(|o| std::cmp::Reverse(o.len()));
-        old.iter().find_map(|o| names::retitle(&t.name, o, new))
+        // Either name can be in there; each becomes its own new one, or else
+        // the only new one.
+        let mut old = [(e.tags.title.clone(), title.or(file)), (stem, file.or(title))];
+        old.sort_by_key(|(o, _)| std::cmp::Reverse(o.as_ref().map_or(0, String::len)));
+        old.into_iter().find_map(|(o, new)| names::retitle(&t.name, &o?, new?))
     }
 
     /// How many track names the changed title is in.
@@ -1383,13 +1460,34 @@ impl App {
         all.all(|n| n.as_ref() == Some(&first)).then_some(first)
     }
 
-    /// The one selected video's file name, unless that is its title already.
+    /// The selected files one can listen to.
+    pub fn listenable(&self) -> impl Iterator<Item = &Entry> {
+        self.targets().filter(|e| self.mode != Mode::Video && e.error.is_none() && player::can_play(&e.path))
+    }
+
+    fn one(&self) -> Option<&Entry> {
+        self.targets().next().filter(|_| self.selected.len() == 1)
+    }
+
+    /// The one selected file's name without extension.
+    pub fn file_stem(&self) -> Option<String> {
+        self.one()?.path.file_stem()?.to_str().map(String::from)
+    }
+
+    /// The one selected file's name (as typed), unless that is its title
+    /// already.
     pub fn file_title(&self) -> Option<String> {
-        let mut files = self.targets();
-        let e = files.next().filter(|_| self.mode == Mode::Video && files.next().is_none())?;
-        let name = e.path.file_stem()?.to_str()?.to_string();
-        let title = self.edits.get(&FieldOrder(Field::Title)).or(e.tags.title.as_ref());
+        let name = self.file_edit.clone().or_else(|| self.file_stem())?;
+        let title = self.edits.get(&FieldOrder(Field::Title)).or(self.one()?.tags.title.as_ref());
         (title != Some(&name)).then_some(name)
+    }
+
+    /// The other way round: its title, as far as file names can hold it.
+    pub fn title_file(&self) -> Option<String> {
+        let title = self.edits.get(&FieldOrder(Field::Title)).or(self.one()?.tags.title.as_ref())?;
+        let title = rename::clean(title);
+        let name = self.file_edit.clone().or_else(|| self.file_stem())?;
+        (!title.is_empty() && title != name).then_some(title)
     }
 
     /// Audio and subtitle tracks of the selected videos with their name (`None`
@@ -1407,6 +1505,10 @@ impl App {
 
     /// The selection or its files changed: work out the form again.
     fn refresh_form(&mut self) -> Task<Message> {
+        // It plays what is being edited, nothing else.
+        if self.player.now().path.is_some_and(|p| !self.selected.contains(&p)) {
+            self.player.stop();
+        }
         self.form = Field::ALL.into_iter().map(|f| (f, shared(self.targets(), f))).collect();
         if !self.edits.contains_key(&FieldOrder(Field::Description)) {
             self.reset_description();
@@ -1456,6 +1558,11 @@ impl App {
                     _ => None,
                 }
             }
+            iced::Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::Space), .. })
+                if status == iced::event::Status::Ignored =>
+            {
+                Some(Message::Shortcut(' '))
+            }
             iced::Event::Keyboard(keyboard::Event::KeyPressed {
                 key: keyboard::Key::Named(keyboard::key::Named::Escape), ..
             }) => Some(Message::Escape),
@@ -1473,8 +1580,12 @@ impl App {
                 _ => None,
             }));
         }
+        if self.player.now().playing {
+            // Only to draw the position again.
+            all.push(iced::time::every(Duration::from_millis(250)).map(|_| Message::Tick));
+        }
         if self.job.as_ref().is_some_and(|j| !j.quiet) {
-            all.push(iced::time::every(std::time::Duration::from_millis(100)).map(|_| Message::Tick));
+            all.push(iced::time::every(Duration::from_millis(100)).map(|_| Message::Tick));
         }
         Subscription::batch(all)
     }

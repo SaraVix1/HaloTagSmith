@@ -7,6 +7,7 @@ mod app;
 mod form;
 mod icons;
 mod online;
+mod player;
 mod settings;
 #[cfg(test)]
 mod tests;

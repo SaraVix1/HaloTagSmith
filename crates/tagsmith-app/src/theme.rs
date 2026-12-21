@@ -389,6 +389,21 @@ pub fn editor(_: &Theme, status: text_editor::Status) -> text_editor::Style {
 }
 
 /// A row in a list: accent-tinted when selected, a light fill on hover.
+pub fn slider(_: &Theme, status: iced::widget::slider::Status) -> iced::widget::slider::Style {
+    use iced::widget::slider::{Handle, HandleShape, Rail, Status, Style};
+    let k = t();
+    let radius = if status == Status::Active { 5.0 } else { 6.0 };
+    Style {
+        rail: Rail { backgrounds: (k.primary.into(), a(k.muted_fg, 0.3).into()), width: 4.0, border: iced::border::rounded(2) },
+        handle: Handle {
+            shape: HandleShape::Circle { radius },
+            background: k.primary.into(),
+            border_width: 0.0,
+            border_color: Color::TRANSPARENT,
+        },
+    }
+}
+
 pub fn btn_row(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let k = t();

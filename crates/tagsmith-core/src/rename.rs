@@ -90,14 +90,60 @@ fn digits(s: &str) -> Vec<(usize, usize)> {
 /// be copied to such a disk.
 const FORBIDDEN: [char; 9] = ['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
 
-/// Why the pattern can't be used, if it can't.
-pub fn check(pattern: &str) -> Result<(), String> {
-    if let Some(c) = pattern.chars().find(|c| FORBIDDEN.contains(c) || c.is_control()) {
+/// `file` under another name (given without extension), if it can have that.
+pub fn to(file: &Path, name: &str) -> Result<PathBuf, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("A file needs a name.".into());
+    }
+    allowed(name)?;
+    let ext = file.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let to = file.with_file_name(format!("{name}{ext}"));
+    if to.file_name().is_some_and(|n| n.len() > 250) {
+        return Err("This file name is too long.".into());
+    }
+    let only_case = to.to_string_lossy().to_lowercase() == file.to_string_lossy().to_lowercase();
+    if !only_case && to.symlink_metadata().is_ok() {
+        return Err("Another file has this name.".into());
+    }
+    Ok(to)
+}
+
+/// Subtitles beside a video that players find by its name ("Movie.en.srt"),
+/// with their names once the video is called `to`.
+pub(crate) fn subtitles(video: &Path, to: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let (old, new) = (stem(video), stem(to));
+    let beside = video.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten();
+    let files = beside.filter_map(|f| {
+        let name = f.file_name().into_string().ok()?;
+        let rest = name.strip_prefix(&old)?.strip_prefix('.')?;
+        let ext = rest.rsplit('.').next()?.to_lowercase();
+        let ours = ["srt", "ass", "ssa", "sub", "idx", "vtt", "sup"].contains(&ext.as_str());
+        ours.then(|| (f.path(), to.with_file_name(format!("{new}.{rest}"))))
+    });
+    files.collect()
+}
+
+/// `name` without what file names can't contain: "Kabali: 2" → "Kabali - 2".
+pub fn clean(name: &str) -> String {
+    let name = name.replace(": ", " - ");
+    let name: String = name.chars().map(|c| if FORBIDDEN.contains(&c) || c.is_control() { ' ' } else { c }).collect();
+    name.split_whitespace().collect::<Vec<_>>().join(" ").trim_start_matches('.').to_string()
+}
+
+fn allowed(name: &str) -> Result<(), String> {
+    if let Some(c) = name.chars().find(|c| FORBIDDEN.contains(c) || c.is_control()) {
         return Err(format!("File names can't contain {c}"));
     }
-    if pattern.trim().starts_with('.') {
+    if name.trim().starts_with('.') {
         return Err("A name starting with a dot would hide the files.".into());
     }
+    Ok(())
+}
+
+/// Why the pattern can't be used, if it can't.
+pub fn check(pattern: &str) -> Result<(), String> {
+    allowed(pattern)?;
     match pattern.split(|c| c != '#').filter(|r| !r.is_empty()).count() {
         0 => Err("Put # where the number goes, for example: Chapter ###".into()),
         1 => Ok(()),
@@ -225,6 +271,20 @@ mod tests {
 
     fn paths(names: &[&str]) -> Vec<PathBuf> {
         names.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn subtitles_go_with_their_video() {
+        let d = tempfile::tempdir().unwrap();
+        for n in ["Don.mkv", "Don.srt", "Don.en.srt", "Don 2.srt", "Don.txt"] {
+            std::fs::write(d.path().join(n), n).unwrap();
+        }
+        let mut l = subtitles(&d.path().join("Don.mkv"), &d.path().join("New.mkv"));
+        l.sort();
+        let names: Vec<_> = l.iter().map(|(f, t)| (f.file_name().unwrap().to_str().unwrap(), t.file_name().unwrap().to_str().unwrap())).collect();
+        assert_eq!(names, [("Don.en.srt", "New.en.srt"), ("Don.srt", "New.srt")]);
+        assert_eq!(clean("Kabali: 2/3?"), "Kabali - 2 3");
+        assert!(to(&d.path().join("Don.mkv"), "Don").is_ok() && to(&d.path().join("Don.mkv"), " ").is_err());
     }
 
     #[test]
