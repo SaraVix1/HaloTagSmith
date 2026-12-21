@@ -11,9 +11,10 @@ use tagsmith_core::folder::{Entry, FieldOrder};
 use tagsmith_core::video::{size, TrackKind};
 use tagsmith_core::{names, Field, Kind};
 
-use crate::app::{count, folder_name, App, CoverEdit, Message, Renaming, MAX_ROWS};
+use crate::app::{count, folder_name, App, CoverEdit, Message, Online, Renaming, MAX_ROWS};
 use crate::form::{FieldChoice, Mode, Shared};
 use crate::icons::{icon, Icon};
+use crate::online::{self, Choice};
 use crate::theme::{self, BODY, SMALL, TITLE};
 
 const NAMES_W: f32 = 270.0;
@@ -42,6 +43,8 @@ pub fn view(app: &App) -> El<'_> {
         layers = layers.push(failed_dialog(app));
     } else if let Some(r) = &app.renaming {
         layers = layers.push(rename_dialog(app, r));
+    } else if let Some(o) = &app.online {
+        layers = layers.push(online_dialog(app, o));
     } else if app.folders_open {
         layers = layers.push(folders_dialog(app));
     }
@@ -611,7 +614,12 @@ fn cover(app: &App) -> El<'_> {
         None => icon(Icon::ImageOff, 24.0).color(k.muted_fg).into(),
     };
     let art = container(center(art)).width(SIZE).height(SIZE).style(theme::muted_box(0.6, theme::R_MD));
-    let mut tools = column![label_button(None, "Change…").style(theme::btn_outline).on_press(Message::PickCover)].spacing(6);
+    let mut tools = column![
+        label_button(Some(Icon::Search), "Find online…").style(theme::btn_outline).on_press(Message::OpenOnline),
+        label_button(Some(Icon::Link), "From a link…").style(theme::btn_outline).on_press(Message::OpenLink),
+        label_button(Some(Icon::FolderOpen), "From a file…").style(theme::btn_outline).on_press(Message::PickCover),
+    ]
+    .spacing(6);
     if app.cover_edit.is_some() {
         tools = tools.push(label_button(Some(Icon::RotateCcw), "Keep old").style(theme::btn_ghost).on_press(Message::RevertCover));
         if app.mode != Mode::Video {
@@ -830,4 +838,167 @@ fn rename_dialog<'a>(app: &'a App, r: &'a Renaming) -> El<'a> {
         ]
         .align_y(Alignment::Center),
     )
+}
+
+fn link_dialog(o: &Online) -> El<'_> {
+    let busy = o.found.is_none();
+    let state = match &o.error {
+        Some(e) => text(e.as_str()).size(SMALL).color(theme::t().destructive),
+        None if busy => muted("Loading…"),
+        None => muted("The link of a picture, or of a page that shows one. It is saved when you press Save."),
+    };
+    let ready = (!busy && !o.title.trim().is_empty()).then_some(Message::OnlineSearch);
+    let field = input("https://…", &o.title, false).id(crate::app::LINK_FIELD).on_input(Message::OnlineTitle).on_submit_maybe(ready.clone());
+    dialog(
+        "Picture from a link",
+        column![field, state].spacing(8).into(),
+        row![
+            label_button(None, "Use picture").style(theme::btn_primary).on_press_maybe(ready),
+            label_button(None, "Cancel").style(theme::btn_ghost).on_press(Message::CloseOnline),
+        ],
+    )
+}
+
+fn online_dialog<'a>(app: &'a App, o: &'a Online) -> El<'a> {
+    if o.link {
+        return link_dialog(o);
+    }
+    let k = theme::t();
+    let labelled = |l: &'static str, i: El<'a>, w: Length| column![muted(l), i].spacing(4).width(w);
+    let title = input("Name", &o.title, false)
+        .on_input(Message::OnlineTitle)
+        .on_submit(Message::OnlineSearch);
+    let by = input("", &o.by, false).on_input(Message::OnlineBy).on_submit(Message::OnlineSearch);
+    let what = if app.mode == Mode::Video { "Movie or show" } else { app.mode.label(Field::Album) };
+    let go = label_button(Some(Icon::Search), "Search").style(theme::btn_primary);
+    let search = row![
+        labelled(what, title.into(), Length::FillPortion(3)),
+        labelled(online::by_label(app.mode), by.into(), Length::FillPortion(2)),
+        labelled(
+            "Language",
+            pick_list(online::Language::ALL, Some(app.settings.cover_language), Message::OnlineLanguage)
+                .text_size(13)
+                .padding([6, 9])
+                .width(Length::Fill)
+                .style(theme::pick)
+                .menu_style(theme::pick_menu)
+                .into(),
+            Length::Fixed(140.0),
+        ),
+        go.on_press_maybe((!o.title.trim().is_empty()).then_some(Message::OnlineSearch)),
+    ]
+    .spacing(10)
+    .align_y(Alignment::End);
+
+    let results: El = match &o.found {
+        None => center(muted("Searching…")).into(),
+        Some(l) if l.is_empty() => center(muted(match o.error.is_some() {
+            true => "",
+            false => "Nothing found. Try a shorter name.",
+        }))
+        .into(),
+        Some(l) => match o.chosen.and_then(|c| l.get(c)) {
+            None => choice_list(l),
+            Some(c) => choice_pictures(o, c),
+        },
+    };
+    let state = match &o.error {
+        Some(e) => text(e.as_str()).size(SMALL).color(k.destructive),
+        None if o.chosen.is_some() => muted("Click a picture to use it. It is saved when you press Save."),
+        None => muted("Click the right one. Only then are its pictures loaded."),
+    };
+    let mut body = column![search].spacing(12);
+    if app.mode == Mode::Video {
+        let have = !app.settings.tmdb_key.is_empty();
+        let key: El = if have {
+            row![
+                container(muted("Your TMDB key is used. An IMDb number (tt…) works as the name too. This product uses the TMDB API but is not endorsed or certified by TMDB.")).width(Length::Fill),
+                label_button(None, "Remove key").style(theme::btn_ghost).on_press(Message::SaveKey(String::new())),
+            ]
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            let save = (!o.key.trim().is_empty()).then(|| Message::SaveKey(o.key.clone()));
+            let field = input("TMDB key", &o.key, false).secure(true).on_input(Message::OnlineKey);
+            row![
+                container(muted("For large posters of nearly every movie, make a free key at themoviedb.org (Settings, API) and paste it here."))
+                    .width(Length::FillPortion(3)),
+                field.on_submit_maybe(save.clone()).width(Length::FillPortion(2)),
+                label_button(None, "Use").style(theme::btn_outline).on_press_maybe(save),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into()
+        };
+        body = body.push(key);
+    }
+    wide_dialog(
+        820.0,
+        if app.mode == Mode::Video { "Find a poster online" } else { "Find a cover online" },
+        body.push(container(results).height(400)).into(),
+        row![
+            container(state).width(Length::Fill),
+            label_button(None, "Look in more places")
+                .style(theme::btn_outline)
+                .on_press_maybe((o.more && o.found.is_some() && o.chosen.is_none()).then_some(Message::OnlineMore)),
+            label_button(None, "Cancel").style(theme::btn_ghost).on_press(Message::CloseOnline),
+        ]
+        .align_y(Alignment::Center),
+    )
+}
+
+/// What the search found, by name: which one is meant?
+fn choice_list(list: &[Choice]) -> El<'_> {
+    let k = theme::t();
+    let rows = list.iter().enumerate().map(|(i, c)| {
+        let names = column![
+            container(line(c.title.as_str(), BODY).font(theme::MEDIUM)).clip(true),
+            container(line(c.by.as_str(), SMALL).color(k.muted_fg)).clip(true),
+        ];
+        let r = row![
+            names.spacing(2).width(Length::Fill),
+            container(line(c.info.as_str(), 13.0)).clip(true).width(190),
+            container(muted(c.source)).width(90),
+            icon(Icon::ChevronRight, 14.0).color(k.muted_fg),
+        ];
+        button(r.spacing(10).align_y(Alignment::Center))
+            .padding([7, 10])
+            .width(Length::Fill)
+            .style(theme::btn_row(false))
+            .on_press(Message::OnlineChoose(Some(i)))
+            .into()
+    });
+    let col = Column::with_children(rows).spacing(2).padding(Padding::ZERO.right(SCROLL_PAD));
+    scrollable(col).direction(vscroll()).style(theme::scroll).width(Length::Fill).height(Length::Fill).into()
+}
+
+fn choice_pictures<'a>(o: &'a Online, c: &'a Choice) -> El<'a> {
+    const COLUMNS: usize = 4;
+    const PICTURE: f32 = 230.0;
+    let k = theme::t();
+    let head = row![
+        icon_button(Icon::ArrowLeft, "Back to the list", Message::OnlineChoose(None)),
+        line(c.title.as_str(), BODY).font(theme::SEMIBOLD),
+        container(line(format!("{}   {}", c.by, c.info), SMALL).color(k.muted_fg)).clip(true).width(Length::Fill),
+    ];
+    let cell = |i: usize| -> El<'a> {
+        let Some(thumb) = o.thumbs.get(i) else { return space().width(Length::Fill).into() };
+        let art: El = match thumb {
+            Some(Some(h)) => image(h.clone()).width(Length::Fill).height(PICTURE).content_fit(ContentFit::Contain).into(),
+            Some(None) => center(muted("No picture")).height(PICTURE).into(),
+            None => center(muted("Loading…")).height(PICTURE).into(),
+        };
+        let mut art = stack![container(art).width(Length::Fill).style(theme::muted_box(0.6, theme::R_SM))];
+        if o.picking == Some(i) {
+            art = art.push(center(text("Loading…").size(SMALL).color(iced::Color::WHITE)).style(theme::backdrop(0.55)));
+        }
+        let ready = matches!(thumb, Some(Some(_))) && o.picking.is_none();
+        let b = button(art).padding(5).width(Length::Fill).style(theme::btn_row(o.picking == Some(i)));
+        b.on_press_maybe(ready.then_some(Message::OnlinePick(i))).into()
+    };
+    let rows = (0..o.thumbs.len().div_ceil(COLUMNS))
+        .map(|r| Row::with_children((0..COLUMNS).map(|c| cell(r * COLUMNS + c))).spacing(8).into());
+    let grid = Column::with_children(rows).spacing(8).padding(Padding::ZERO.right(SCROLL_PAD));
+    let grid = scrollable(grid).direction(vscroll()).style(theme::scroll).width(Length::Fill).height(Length::Fill);
+    column![head.spacing(8).align_y(Alignment::Center), grid].spacing(8).into()
 }

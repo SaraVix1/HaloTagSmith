@@ -5,7 +5,7 @@ use std::fmt;
 use tagsmith_core::folder::Entry;
 use tagsmith_core::{names, video, Field};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Mode {
     Music,
     Books,

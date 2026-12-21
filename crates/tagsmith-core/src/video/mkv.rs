@@ -260,7 +260,7 @@ pub(super) fn read(f: &mut File) -> Result<(Info, Option<Vec<u8>>), String> {
             TAGS => found.extend(simple_tags(&load(f, t)?)?),
             ATTACHMENTS => {
                 let b = load(f, t)?;
-                cover = children(&b)?.iter().find(|e| is_cover(e)).and_then(|e| child(e.body, FILE_DATA)).map(<[u8]>::to_vec);
+                cover = cover_in(&b)?.and_then(|e| child(e.body, FILE_DATA)).map(<[u8]>::to_vec);
             }
             _ => {}
         }
@@ -417,9 +417,14 @@ fn simple(name: &str, value: &str) -> Vec<u8> {
     make(SIMPLE, &parts.concat())
 }
 
-fn is_cover(e: &El) -> bool {
-    let name = child(e.body, FILE_NAME).map(text).unwrap_or_default().to_lowercase();
-    e.id == ATTACHED && matches!(name.as_str(), "cover.jpg" | "cover.jpeg" | "cover.png")
+/// The attached picture that is the cover: the one named so, else the first
+/// (files often have a "poster.jpg").
+fn cover_in(attachments: &[u8]) -> Result<Option<El<'_>>, String> {
+    let get = |e: &El, id| child(e.body, id).map(text).unwrap_or_default().to_lowercase();
+    let mut all = children(attachments)?;
+    all.retain(|e| e.id == ATTACHED && matches!(get(e, FILE_MIME).as_str(), "image/jpeg" | "image/jpg" | "image/png" | "image/webp"));
+    let named = all.iter().position(|e| matches!(get(e, FILE_NAME).as_str(), "cover.jpg" | "cover.jpeg" | "cover.png"));
+    Ok(all.into_iter().nth(named.unwrap_or(0)))
 }
 
 // ── Planning ──────────────────────────────────────────────────────────────────
@@ -493,7 +498,9 @@ pub(super) fn plan(f: &mut File, edit: &Edit) -> Result<Plan, String> {
             ];
             make(ATTACHED, &parts.concat())
         });
-        new.push((ATTACHMENTS, without(&all(f, ATTACHMENTS)?, is_cover, &more.unwrap_or_default())?));
+        let old = all(f, ATTACHMENTS)?;
+        let gone = cover_in(&old)?.map(|e| e.raw.as_ptr());
+        new.push((ATTACHMENTS, without(&old, |e| Some(e.raw.as_ptr()) == gone, &more.unwrap_or_default())?));
     }
     let changed = |id: u32| new.iter().any(|(n, _)| *n == id);
 

@@ -374,3 +374,61 @@ fn renaming_a_book_sets_names_titles_and_numbers() {
     assert_eq!(r.shown(), ["Dune Ep 10.wav", "Dune Ep 9.wav", "Intro.wav"]);
     assert!(r.app.entries.iter().all(|e| e.tags.title.is_none() && e.tags.track.is_none() || e.file_name().len() == 5));
 }
+
+#[test]
+fn a_cover_found_online_becomes_a_normal_cover_edit() {
+    use crate::online::{Answer, Found};
+    let mut r = Run::new();
+    r.select(&["a.wav"]);
+    r.send(Message::OpenOnline);
+    let o = r.app.online.clone().unwrap();
+    assert_eq!((o.title.as_str(), o.by.as_str()), ("Hits", ""));
+    let f = Found { title: "Hits".into(), by: "X".into(), info: String::new(), language: String::new(), source: "Apple", thumb: "t".into(), full: "f".into() };
+    r.send(Message::OnlineFound(1, Answer { found: vec![f.clone()], ..Default::default() }));
+    // Shortcuts don't reach the files behind the dialog.
+    r.send(Message::Shortcut('a'));
+    assert_eq!(r.app.selected.len(), 1);
+    // Only names until one is confirmed.
+    let o = r.app.online.as_ref().unwrap();
+    assert!(o.chosen.is_none() && o.thumbs.is_empty() && o.found.as_ref().unwrap().len() == 1);
+    r.send(Message::OnlinePick(0));
+    assert!(r.app.online.as_ref().unwrap().picking.is_none());
+    r.send(Message::OnlineChoose(Some(0)));
+    r.send(Message::OnlineThumb(1, 0, 0, None));
+    assert_eq!(r.app.online.as_ref().unwrap().thumbs.len(), 1);
+    assert!(r.app.online.as_ref().unwrap().thumbs[0].is_some());
+    // A second search: answers to the first no longer count.
+    r.send(Message::OnlineSearch);
+    r.send(Message::OnlineFound(1, Answer { found: vec![f.clone()], ..Default::default() }));
+    assert!(r.app.online.as_ref().unwrap().found.is_none());
+    r.send(Message::OnlineFound(2, Answer { problem: Some("busy".into()), ..Default::default() }));
+    assert!(r.app.online.as_ref().unwrap().error.is_some());
+
+    let cover = edit::stage_data(b"\x89PNG\r\n\x1a\nart".to_vec(), &r.path("staged")).unwrap();
+    r.send(Message::OnlinePicked(1, Ok(cover.clone())));
+    assert!(!r.app.dirty(), "from an earlier search");
+    r.send(Message::OnlinePicked(2, Ok(cover.clone())));
+    assert!(r.app.online.is_none() && r.app.dirty());
+    let changes = r.app.changes().unwrap();
+    r.write(Message::Save, changes);
+    assert!(edit::cover(&r.path("a.wav")).is_some());
+
+    // From a link: a copied one is filled in, other text isn't.
+    r.send(Message::OpenLink);
+    r.send(Message::Copied(Some("some words".into())));
+    assert_eq!(r.app.online.as_ref().unwrap().title, "");
+    r.send(Message::OnlineTitle("words".into()));
+    r.send(Message::OnlineSearch);
+    assert!(r.app.online.as_ref().unwrap().error.is_some());
+    r.send(Message::OnlineTitle(String::new()));
+    r.send(Message::Copied(Some(" https://a.example/p.jpg\n".into())));
+    assert_eq!(r.app.online.as_ref().unwrap().title, "https://a.example/p.jpg");
+    r.send(Message::CloseOnline);
+
+    // Closed: a late answer changes nothing.
+    r.send(Message::OpenOnline);
+    r.send(Message::CloseOnline);
+    let late = r.app.searches;
+    r.send(Message::OnlinePicked(late, Ok(cover)));
+    assert!(!r.app.dirty());
+}

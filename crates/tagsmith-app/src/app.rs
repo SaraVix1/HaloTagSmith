@@ -13,6 +13,7 @@ use tagsmith_core::video::{self, SaveMode, Track, TrackKind};
 use tagsmith_core::{names, rename, watch, Field, Value};
 
 use crate::form::{shared, Mode, Shared};
+use crate::online::{self, Answer, Ask, Choice, Language};
 use crate::settings::{covers_dir, journals_dir, Settings};
 use crate::theme;
 
@@ -52,6 +53,8 @@ pub enum Message {
     SortBy(Field),
     RowClicked(usize),
     SelectAll,
+    /// Ctrl with this key.
+    Shortcut(char),
     TableScrolled(f32),
     /// A divider in the header was pressed: the column left of it, and how many
     /// pixels a width of 1 is.
@@ -70,6 +73,29 @@ pub enum Message {
     ToggleMore,
     PickCover,
     CoverPicked(Result<(PathBuf, Vec<u8>), String>),
+    // Covers online. The number tells an answer for a closed dialog or an
+    // earlier search from the current one.
+    OpenOnline,
+    /// The dialog for a picture's link; a copied link is filled in.
+    OpenLink,
+    Copied(Option<String>),
+    OnlineTitle(String),
+    OnlineBy(String),
+    OnlineSearch,
+    /// Ask the sources left out as well.
+    OnlineMore,
+    OnlineLanguage(Language),
+    OnlineFound(u64, Answer),
+    /// This is the film or album meant: load its pictures. `None` = back.
+    OnlineChoose(Option<usize>),
+    /// Search, choice, picture.
+    OnlineThumb(u64, usize, usize, Option<image::Handle>),
+    OnlinePick(usize),
+    OnlinePicked(u64, Result<(PathBuf, Vec<u8>), String>),
+    /// The TMDB key as typed; saved (and used) by `SaveKey`, empty = none.
+    OnlineKey(String),
+    SaveKey(String),
+    CloseOnline,
     RemoveCover,
     RevertCover,
     WholeAlbum(bool),
@@ -128,6 +154,30 @@ pub struct Job {
     /// Re-reading after a change: nothing to show.
     pub quiet: bool,
     pub progress: Arc<Progress>,
+}
+
+/// Where a link is typed.
+pub const LINK_FIELD: &str = "link";
+
+/// The dialog for finding a cover online.
+#[derive(Debug, Clone, Default)]
+pub struct Online {
+    /// Only asks for a picture's link.
+    pub link: bool,
+    pub title: String,
+    pub by: String,
+    /// `None` = searching.
+    pub found: Option<Vec<Choice>>,
+    /// The confirmed one, and its pictures as they come in (`Some(None)` =
+    /// there is none).
+    pub chosen: Option<usize>,
+    pub thumbs: Vec<Option<Option<image::Handle>>>,
+    pub error: Option<String>,
+    pub more: bool,
+    /// The one being loaded.
+    pub picking: Option<usize>,
+    pub key: String,
+    search: u64,
 }
 
 /// The dialog for renaming files.
@@ -241,6 +291,8 @@ pub struct App {
     /// New names of video tracks, by track number.
     pub track_edits: BTreeMap<u64, String>,
     pub renaming: Option<Renaming>,
+    pub online: Option<Online>,
+    pub searches: u64,
 
     pub job: Option<Job>,
     rescan: bool,
@@ -303,6 +355,8 @@ impl App {
             whole_album: false,
             track_edits: BTreeMap::new(),
             renaming: None,
+            online: None,
+            searches: 0,
             job: None,
             rescan: false,
             after: None,
@@ -332,7 +386,7 @@ impl App {
     fn reset(&mut self) {
         let settings = std::mem::take(&mut self.settings);
         let (covers, journals) = (self.covers.clone(), self.journals.clone());
-        *self = App { covers, journals, modifiers: self.modifiers, ..App::new(settings) };
+        *self = App { covers, journals, modifiers: self.modifiers, searches: self.searches, ..App::new(settings) };
     }
 
     fn writing(&self) -> bool {
@@ -592,6 +646,21 @@ impl App {
                 }
                 return self.refresh_form();
             }
+            // (Not behind an open dialog, unseen.)
+            Message::Shortcut(c) => {
+                let dialog = self.asking.is_some()
+                    || !self.failed.is_empty()
+                    || self.renaming.is_some()
+                    || self.online.is_some()
+                    || self.folders_open;
+                return match c {
+                    _ if dialog => Task::none(),
+                    's' => self.update(Message::Save),
+                    'o' => self.update(Message::ShowFolders(true)),
+                    'a' => self.update(Message::SelectAll),
+                    _ => Task::none(),
+                };
+            }
             Message::SelectAll => {
                 self.selected = self.shown.iter().map(|i| self.entries[*i].path.clone()).collect();
                 return self.refresh_form();
@@ -690,6 +759,112 @@ impl App {
                 }
             }
             Message::CoverPicked(Err(e)) => self.note = Some((e, true)),
+            Message::OpenOnline => {
+                let Some(first) = self.targets().next() else { return Task::none() };
+                let (title, by) = online::suggest(self.mode, first);
+                self.online = Some(Online { title, by, ..Default::default() });
+                return self.search_online(false);
+            }
+            Message::OpenLink => {
+                self.online = Some(Online { link: true, found: Some(Vec::new()), ..Default::default() });
+                return Task::batch([iced::clipboard::read().map(Message::Copied), iced::widget::operation::focus(LINK_FIELD)]);
+            }
+            Message::Copied(s) => {
+                if let Some(o) = self.online.as_mut().filter(|o| o.link && o.title.is_empty()) {
+                    o.title = s.filter(|s| online::is_address(s)).map(|s| s.trim().to_string()).unwrap_or_default();
+                }
+            }
+            Message::OnlineTitle(s) => {
+                if let Some(o) = &mut self.online {
+                    o.title = s;
+                }
+            }
+            Message::OnlineBy(s) => {
+                if let Some(o) = &mut self.online {
+                    o.by = s;
+                }
+            }
+            Message::OnlineSearch => return self.search_online(false),
+            Message::OnlineMore => return self.search_online(true),
+            Message::OnlineLanguage(l) => {
+                self.settings.cover_language = l;
+                self.settings.save();
+                return self.search_online(false);
+            }
+            Message::OnlineFound(n, Answer { found: list, problem, more }) => {
+                let Some(o) = self.online.as_mut().filter(|o| o.search == n) else { return Task::none() };
+                (o.error, o.more) = (problem, more);
+                // Names only: pictures come once the user says which one it is.
+                o.found = Some(online::choices(list));
+            }
+            Message::OnlineChoose(c) => {
+                let Some(o) = &mut self.online else { return Task::none() };
+                let Some((c, choice)) = c.and_then(|c| Some((c, o.found.as_ref()?.get(c)?))) else {
+                    (o.chosen, o.picking, o.error) = (None, None, None);
+                    return Task::none();
+                };
+                let n = o.search;
+                let load = choice.pictures.iter().enumerate().map(|(i, f)| {
+                    let url = f.thumb.clone();
+                    Task::perform(blocking(move || online::thumbnail(&url)), move |r| {
+                        Message::OnlineThumb(n, c, i, r.ok().flatten().map(image::Handle::from_bytes))
+                    })
+                });
+                let load = Task::batch(load.collect::<Vec<_>>());
+                (o.thumbs, o.chosen, o.error) = (vec![None; choice.pictures.len()], Some(c), None);
+                return load;
+            }
+            Message::OnlineThumb(n, c, i, h) => {
+                let o = self.online.as_mut().filter(|o| o.search == n && o.chosen == Some(c));
+                if let Some(slot) = o.and_then(|o| o.thumbs.get_mut(i)) {
+                    *slot = Some(h);
+                }
+            }
+            Message::OnlinePick(i) => {
+                let covers = self.covers.clone();
+                let Some(o) = self.online.as_mut().filter(|o| o.picking.is_none()) else { return Task::none() };
+                let choice = o.found.as_ref().and_then(|l| l.get(o.chosen?));
+                let Some(f) = choice.and_then(|c| c.pictures.get(i)).cloned() else { return Task::none() };
+                o.picking = Some(i);
+                o.error = None;
+                let n = o.search;
+                // The large one is missing now and then.
+                let load = move || {
+                    let get = |url: &str| online_cover(online::picture(url), &covers);
+                    get(&f.full).or_else(|_| get(&f.thumb))
+                };
+                return Task::perform(blocking(load), move |r| Message::OnlinePicked(n, r.and_then(|r| r)));
+            }
+            Message::OnlinePicked(n, result) => {
+                // (Went back to the list meanwhile: not wanted any more.)
+                let wanted = |o: &&mut Online| o.search == n && (o.chosen.is_none() || o.picking.is_some());
+                let Some(o) = self.online.as_mut().filter(wanted) else { return Task::none() };
+                match result {
+                    Ok(cover) => {
+                        self.online = None;
+                        return self.update(Message::CoverPicked(Ok(cover)));
+                    }
+                    Err(e) => {
+                        o.picking = None;
+                        o.error = Some(e);
+                        o.found.get_or_insert_default();
+                    }
+                }
+            }
+            Message::OnlineKey(s) => {
+                if let Some(o) = &mut self.online {
+                    o.key = s;
+                }
+            }
+            Message::SaveKey(k) => {
+                self.settings.tmdb_key = k.trim().to_string();
+                self.settings.save();
+                if let Some(o) = &mut self.online {
+                    o.key.clear();
+                }
+                return self.search_online(false);
+            }
+            Message::CloseOnline => self.online = None,
             Message::RemoveCover => self.cover_edit = Some(CoverEdit::Remove),
             Message::RevertCover => self.cover_edit = None,
             Message::WholeAlbum(on) => self.whole_album = on,
@@ -768,6 +943,7 @@ impl App {
             }
             Message::CloseRename => self.renaming = None,
             Message::Escape => {
+                self.online = None;
                 self.renaming = None;
                 self.folders_open = false;
             }
@@ -894,6 +1070,38 @@ impl App {
         self.selected.clear();
         self.names_offset = 0.0;
         self.table_offset = 0.0;
+    }
+
+    /// Look for what is typed in the online dialog; the web address of a
+    /// picture is loaded instead.
+    fn search_online(&mut self, all: bool) -> Task<Message> {
+        let (mode, covers, key) = (self.mode, self.covers.clone(), self.settings.tmdb_key.clone());
+        let language = self.settings.cover_language;
+        let Some(o) = self.online.as_mut().filter(|o| !o.title.trim().is_empty()) else {
+            // Nothing to look for yet: wait for the user to type.
+            if let Some(o) = &mut self.online {
+                o.found = Some(Vec::new());
+            }
+            return Task::none();
+        };
+        self.searches += 1;
+        let n = self.searches;
+        (o.search, o.found, o.error, o.picking, o.chosen) = (n, None, None, None, None);
+        let (title, by) = (o.title.trim().to_string(), o.by.clone());
+        if online::is_address(&title) {
+            return Task::perform(blocking(move || online_cover(online::linked(&title), &covers)), move |r| {
+                Message::OnlinePicked(n, r.and_then(|r| r))
+            });
+        }
+        if o.link {
+            o.found = Some(Vec::new());
+            o.error = Some("This isn't a link. It starts with https://".into());
+            return Task::none();
+        }
+        let ask = Ask { mode, title, by, language, key, all };
+        Task::perform(blocking(move || online::search(&ask)), move |r| {
+            Message::OnlineFound(n, r.unwrap_or_else(|e| Answer { problem: Some(e), ..Default::default() }))
+        })
     }
 
     // ── Jobs ──────────────────────────────────────────────────────────────────
@@ -1182,10 +1390,10 @@ impl App {
                 if modifiers.command() =>
             {
                 match c.as_str() {
-                    "s" => Some(Message::Save),
-                    "o" => Some(Message::ShowFolders(true)),
+                    "s" => Some(Message::Shortcut('s')),
+                    "o" => Some(Message::Shortcut('o')),
                     // In a text field Ctrl+A selects its text.
-                    "a" if status == iced::event::Status::Ignored => Some(Message::SelectAll),
+                    "a" if status == iced::event::Status::Ignored => Some(Message::Shortcut('a')),
                     _ => None,
                 }
             }
@@ -1211,6 +1419,10 @@ impl App {
         }
         Subscription::batch(all)
     }
+}
+
+fn online_cover(picture: Result<Vec<u8>, String>, covers: &Path) -> Result<(PathBuf, Vec<u8>), String> {
+    edit::stage_data(online::fit(picture?)?, covers)
 }
 
 /// Reports changes under `folder` for as long as it is open.

@@ -14,7 +14,7 @@ A fast, native tag editor for music, audiobooks and videos, from the same family
 - **Rename the files of a book.** One pattern (`Ponniyin Selvan ###`) names all files by the number found in their old names. The chapter title and number in the tags are set to match.
 - **Video editor.** Title, show, season, episode, date, director, cast, description, cover and more, and the names of the audio and subtitle tracks. Picture and sound are never touched. Save through a checked copy, or directly in the file (fast, no extra space; if it is cut off, the old tags are put back at the next start).
 - **Edits are written into the files.** Every change is saved in the file tags themselves, not only in a database.
-- **Cover art.** Swap covers per song or per album.
+- **Cover art.** Swap covers per song or per album, from a file, a link, or an online search. The search lists the films, albums or books of that name with their year and language; pictures load only for the one you pick. It asks free sources one after the other until one knows the name: Apple and MusicBrainz for music, Apple and Open Library for audiobooks, Wikipedia, TVmaze and Apple for video. With your own free key, video also uses TMDB, which has larger posters. Only the name, artist or year you search for is sent, and only when you open the search. This product uses the TMDB API but is not endorsed or certified by TMDB.
 - **Undo.** Every save can be undone while the folder is open.
 
 Formats: MP3, FLAC, M4A, M4B, AAC, Ogg Vorbis, Opus, WAV and AIFF; MKV, WebM, MP4, M4V and MOV. Not supported: covers in WebM, and longer tags in fragmented (streaming) MP4s without room for them.

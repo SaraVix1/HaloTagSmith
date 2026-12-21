@@ -14,6 +14,8 @@ Add a line under the top heading (the version `dev` carries) with every change a
 - Start by choosing Music, Audiobooks or Video. Each has its own list of folders opened before; × takes one off the list, and Browse opens another.
 - Edit the tags of videos (MKV, WebM, MP4, M4V, MOV) and the names of their audio and subtitle tracks. Picture and sound stay exactly as they are. Save through a checked copy, or directly in the file.
 - **Rename files…** names all files of an audiobook by one pattern with their number, and sets the chapter titles and numbers to match.
+- Find covers and posters online: choose the right film, album or book from a list with year and language, then its picture. Or paste the link of a picture or of a page that shows one.
+- A poster attached to an MKV under any name is shown, kept and replaced as its cover.
 - Undo any save, see changes made outside Tagsmith by themselves, and pick a light or dark theme.
 
 ## 0.1.0

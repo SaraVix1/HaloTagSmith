@@ -244,7 +244,11 @@ fn keep_cover(path: &str, dir: &Path) -> Result<Value, String> {
 /// Read a picture the user picked and copy it into `dir`, so it is still there
 /// (and has the right extension, which decides its type in the tag) when saved.
 pub fn stage_cover(src: &Path, dir: &Path) -> Result<(PathBuf, Vec<u8>), String> {
-    let data = std::fs::read(src).map_err(|e| format!("Can't read the picture: {e}"))?;
+    stage_data(std::fs::read(src).map_err(|e| format!("Can't read the picture: {e}"))?, dir)
+}
+
+/// The same for a picture that isn't a file yet.
+pub fn stage_data(data: Vec<u8>, dir: &Path) -> Result<(PathBuf, Vec<u8>), String> {
     if !(data.starts_with(b"\x89PNG") || data.starts_with(&[0xff, 0xd8, 0xff])) {
         return Err("Covers must be JPEG or PNG pictures.".into());
     }

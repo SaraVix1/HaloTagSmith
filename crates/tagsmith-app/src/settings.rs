@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::form::Mode;
+use crate::online::Language;
 
 const APP: &str = "com.saravix.halotagsmith";
 const HISTORY: usize = 50;
@@ -26,6 +27,10 @@ pub struct Settings {
     pub video_columns: Vec<f32>,
     /// Save videos in the file itself instead of through a copy.
     pub video_direct: bool,
+    /// The user's own key for posters from TMDB.
+    pub tmdb_key: String,
+    /// Of the covers searched online.
+    pub cover_language: Language,
 }
 
 fn file() -> Option<PathBuf> {

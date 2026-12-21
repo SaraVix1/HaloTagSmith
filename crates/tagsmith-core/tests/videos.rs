@@ -276,3 +276,28 @@ fn files_over_4_gb() {
         assert!(std::fs::metadata(&p).unwrap().len() > BIG);
     }
 }
+
+#[test]
+fn a_poster_under_any_name_is_the_cover() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, a, b) = (dir.path().join("p.mkv"), dir.path().join("poster.png"), dir.path().join("new.png"));
+    for (png, color) in [(&a, "red"), (&b, "blue")] {
+        let input = format!("color={color}:s=60x90");
+        let _ = Command::new("ffmpeg").args(["-loglevel", "error", "-f", "lavfi", "-i", &input, "-frames:v", "1"]).arg(png).status();
+    }
+    let poster = a.to_string_lossy().into_owned();
+    if !a.exists() || !make(&p, &["-attach", &poster, "-metadata:s:t", "mimetype=image/png", "-metadata:s:t", "filename=poster.png"]) {
+        return;
+    }
+    let before = packets(&p);
+    assert_eq!(video::cover(&p).unwrap(), Some(std::fs::read(&a).unwrap()));
+    let write = |f: Field, v: Value| {
+        video::write(&p, &[(f, v)], &[], SaveMode::Direct, dir.path(), &Progress::default()).unwrap();
+        assert_eq!(packets(&p), before);
+        video::cover(&p).unwrap()
+    };
+    assert_eq!(write(Field::Title, text("T")), Some(std::fs::read(&a).unwrap()), "kept by other edits");
+    let new = Value::Pictures(vec![(b.to_string_lossy().into_owned(), 3)]);
+    assert_eq!(write(Field::Cover, new), Some(std::fs::read(&b).unwrap()));
+    assert_eq!(write(Field::Cover, Value::Pictures(vec![])), None, "the old poster is gone too");
+}
