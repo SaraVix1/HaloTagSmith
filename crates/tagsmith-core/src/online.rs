@@ -3,14 +3,15 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
-use tagsmith_core::folder::Entry;
 
-use crate::form::Mode;
+use crate::folder::Entry;
+use crate::mode::Mode;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
@@ -373,6 +374,11 @@ pub fn linked(url: &str) -> Result<Vec<u8>, String> {
     let page = String::from_utf8_lossy(&data);
     let found = page_picture(&page, url).ok_or("There is no picture at this address. Copy the address of the picture itself.")?;
     picture(&found)
+}
+
+/// A downloaded picture made ready to be a file's cover, stored in `covers`.
+pub fn cover(picture: Result<Vec<u8>, String>, covers: &Path) -> Result<(PathBuf, Vec<u8>), String> {
+    crate::edit::stage_data(fit(picture?)?, covers)
 }
 
 /// What a page names as its picture.

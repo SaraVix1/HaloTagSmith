@@ -95,6 +95,19 @@ pub fn check(path: &Path, field: Field, v: &Value) -> Result<(), String> {
     }
 }
 
+/// Refuse the whole save when a value doesn't fit one of the files: better
+/// than finding out halfway.
+pub fn check_all(changes: &[Change]) -> Result<(), String> {
+    for c in changes {
+        for (f, v) in &c.fields {
+            check(&c.path, *f, v).map_err(|e| {
+                format!("Nothing was saved. {}: {e}", c.path.file_name().unwrap_or_default().to_string_lossy())
+            })?;
+        }
+    }
+    Ok(())
+}
+
 /// Write `changes` into their files. One file's failure doesn't stop the rest.
 pub fn apply(changes: &[Change], saving: &Saving, progress: &Progress) -> Outcome {
     progress.total.store(changes.len(), Ordering::Relaxed);

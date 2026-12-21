@@ -6,7 +6,6 @@
 mod app;
 mod form;
 mod icons;
-mod online;
 mod player;
 mod settings;
 #[cfg(test)]
@@ -20,7 +19,7 @@ fn main() -> iced::Result {
     // `halo-tagsmith <folder>` opens that folder.
     let folder = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     let boot = move || {
-        let mut app = App::new(settings::Settings::load());
+        let mut app = App::new(settings::load());
         app.recover();
         let open = folder.clone().map(|f| std::path::absolute(&f).unwrap_or(f));
         (app, open.map_or(iced::Task::none(), |f| iced::Task::done(Message::Open(f, None))))

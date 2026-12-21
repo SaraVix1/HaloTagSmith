@@ -231,3 +231,43 @@ fn watcher_reports_outside_changes_but_not_reading() {
     rx.recv_timeout(Duration::from_secs(10)).expect("no change reported");
     assert!(rx.recv_timeout(Duration::from_millis(1500)).is_err(), "one report for a burst");
 }
+
+/// All a screen needs, without one: open, filter, select, type, save, undo.
+#[test]
+fn a_whole_edit_through_the_editor() {
+    use tagsmith_core::editor::{Editor, Written};
+    use tagsmith_core::mode::Mode;
+    let d = tempfile::tempdir().unwrap();
+    let saving = Saving::within(&d.path().join(".keep"));
+    for (n, artist) in [("a.wav", "Raja"), ("b.wav", "Deva")] {
+        wav(&d.path().join(n));
+        let c = Change { path: d.path().join(n), fields: vec![(Field::Artists, list(&[artist]))], ..Default::default() };
+        assert!(edit::apply(&[c], &saving, &Progress::default()).failed.is_empty());
+    }
+    let mut e = Editor::default();
+    let scan = |e: &mut Editor, opened| {
+        let found = tagsmith_core::folder::scan(d.path(), &e.entries, &Progress::default()).unwrap();
+        e.load(found, opened);
+        assert!(!e.refresh(), "no edits lost");
+    };
+    scan(&mut e, Some(None));
+    assert_eq!((e.mode, e.shown.len()), (Mode::Music, 2));
+    e.filter_by(Field::Artists);
+    e.tick("Raja".into(), false);
+    e.refresh();
+    e.select(0, false, false);
+    e.edit(Field::Title, "New".into());
+    e.edit_file_name("c".into());
+    let out = edit::apply(&e.changes().unwrap(), &saving, &Progress::default());
+    assert_eq!(e.saved(Written::Edit("x".into()), &out).note, "Renamed 1 file.");
+    scan(&mut e, None);
+    let first = e.targets().next().unwrap();
+    assert_eq!((first.file_name().as_str(), first.tags.title.as_deref(), e.dirty()), ("c.wav", Some("New"), false));
+
+    let (what, back) = e.undo.pop().unwrap();
+    let out = edit::apply(&back, &saving, &Progress::default());
+    e.saved(Written::Undo(what, back), &out);
+    scan(&mut e, None);
+    let first = e.targets().next().unwrap();
+    assert_eq!((first.file_name().as_str(), first.tags.title.as_deref(), e.undo.len()), ("a.wav", None, 0));
+}

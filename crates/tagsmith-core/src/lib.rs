@@ -1,14 +1,29 @@
 //! Halo Tagsmith without the window: load one folder, group and filter its
 //! files by any field, change many files at once, undo, and watch the folder.
 //!
+//! An app on top of this only draws, passes on what the user does, runs the
+//! slow calls (scan, apply, search, cover) in the background, plays sound and
+//! says where its files may live. Nothing here may depend on a UI library.
+//!
+//! - [`editor`]: the open folder on screen: filters, selection, typed edits,
+//!   what Save writes, undo. Start here.
+//! - [`folder`], [`edit`], [`rename`], [`watch`]: the files on disk.
+//! - [`video`]: tags of video files.
+//! - [`online`]: covers and posters.
+//! - [`mode`], [`names`], [`settings`]: shared pieces.
+//!
 //! The files are the only store: every change is written into their tags and
 //! read back from them.
 
 mod dates;
 pub mod edit;
+pub mod editor;
 pub mod folder;
+pub mod mode;
 pub mod names;
+pub mod online;
 pub mod rename;
+pub mod settings;
 pub mod video;
 pub mod watch;
 

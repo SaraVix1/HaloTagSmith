@@ -7,14 +7,17 @@ use iced::widget::{
     scrollable, space, stack, text, text_editor, text_input, tooltip, Column, Row, slider,
 };
 use iced::{Alignment, ContentFit, Element, Length, Padding};
+use tagsmith_core::editor::{count, CoverEdit, MAX_ROWS};
 use tagsmith_core::folder::{Entry, FieldOrder};
+use tagsmith_core::mode::{Mode, Shared};
+use tagsmith_core::online::{self, Choice};
+use tagsmith_core::rename::Renaming;
 use tagsmith_core::video::{size, TrackKind};
 use tagsmith_core::{names, Field, Kind};
 
-use crate::app::{count, folder_name, App, CoverEdit, Message, Online, Renaming, MAX_ROWS};
-use crate::form::{FieldChoice, Mode, Shared};
+use crate::app::{folder_name, App, Message, Online};
+use crate::form::{columns, filters, FieldChoice};
 use crate::icons::{icon, Icon};
-use crate::online::{self, Choice};
 use crate::theme::{self, BODY, SMALL, TITLE};
 
 const NAMES_W: f32 = 270.0;
@@ -32,7 +35,7 @@ type El<'a> = Element<'a, Message>;
 pub fn view(app: &App) -> El<'_> {
     let page = match (&app.folder, &app.job) {
         (None, _) => start(app),
-        (Some(_), Some(j)) if app.entries.is_empty() && !j.quiet => center(muted("Reading tags…")).into(),
+        (Some(_), Some(j)) if app.editor.entries.is_empty() && !j.quiet => center(muted("Reading tags…")).into(),
         _ => row![names_pane(app), files_pane(app), form_pane(app)].into(),
     };
     let base = column![top_bar(app), container(page).height(Length::Fill), status_bar(app)];
@@ -129,25 +132,25 @@ fn top_bar(app: &App) -> El<'_> {
         bar = bar.push(tip(open.on_press(Message::ShowFolders(true)), hint, tooltip::Position::Bottom));
         for m in Mode::ALL {
             bar = bar.push(
-                label_button(Some(mode_icon(m)), format!("{}  {}", m.name(), app.count_of(m)))
-                    .style(theme::btn_segment(app.mode == m))
-                    .on_press_maybe((app.mode != m).then_some(Message::SetMode(m))),
+                label_button(Some(mode_icon(m)), format!("{}  {}", m.name(), app.editor.count_of(m)))
+                    .style(theme::btn_segment(app.editor.mode == m))
+                    .on_press_maybe((app.editor.mode != m).then_some(Message::SetMode(m))),
             );
         }
-        if app.mode == Mode::Books {
-            let all = app.selected.is_empty();
-            let n = if all { app.shown.len() } else { app.selected.len() };
+        if app.editor.mode == Mode::Books {
+            let all = app.editor.selected.is_empty();
+            let n = if all { app.editor.shown.len() } else { app.editor.selected.len() };
             let hint = format!("Name and number {} {} by one pattern", if all { "all" } else { "the selected" }, count(n));
             let b = label_button(Some(Icon::FilePen), "Rename files…").style(theme::btn_outline);
             bar = bar.push(tip(b.on_press_maybe((n > 0).then_some(Message::OpenRename)), hint, tooltip::Position::Bottom));
         }
-        let search = input("Search files and tags", &app.query, false).on_input(Message::Search);
+        let search = input("Search files and tags", &app.editor.query, false).on_input(Message::Search);
         bar = bar.push(container(container(search).max_width(260)).width(Length::Fill).align_right(Length::Fill));
-        let last = app.undo.last().map(|(what, _)| format!("Undo: {what}")).unwrap_or("Nothing to undo".into());
+        let last = app.editor.undo.last().map(|(what, _)| format!("Undo: {what}")).unwrap_or("Nothing to undo".into());
         bar = bar.push(tooltip(
             label_button(Some(Icon::RotateCcw), "Undo")
                 .style(theme::btn_ghost)
-                .on_press_maybe((!app.undo.is_empty()).then_some(Message::Undo)),
+                .on_press_maybe((!app.editor.undo.is_empty()).then_some(Message::Undo)),
             container(text(last).size(SMALL)).padding([4, 8]).style(theme::tooltip),
             tooltip::Position::Bottom,
         ));
@@ -179,9 +182,9 @@ fn status_bar(app: &App) -> El<'_> {
     }
     if app.folder.is_some() {
         bar = bar.push(space().width(Length::Fill));
-        let n = match app.selected.len() {
-            0 => count(app.shown.len()),
-            s => format!("{s} of {} selected", count(app.shown.len())),
+        let n = match app.editor.selected.len() {
+            0 => count(app.editor.shown.len()),
+            s => format!("{s} of {} selected", count(app.editor.shown.len())),
         };
         bar = bar.push(muted(n));
     }
@@ -273,12 +276,12 @@ fn folder_list(app: &App, m: Mode) -> El<'_> {
 // ── Left: names ───────────────────────────────────────────────────────────────
 
 fn names_pane(app: &App) -> El<'_> {
-    let chosen = app.chosen();
-    let field = FieldChoice { field: app.filter_field, mode: app.mode };
+    let chosen = app.editor.chosen();
+    let field = FieldChoice { field: app.editor.filter_field, mode: app.editor.mode };
     let head = column![
         row![
             muted("Filter by"),
-            pick_list(app.mode.filters(), Some(field), |c| Message::FilterBy(c.field))
+            pick_list(filters(app.editor.mode), Some(field), |c| Message::FilterBy(c.field))
                 .text_size(13)
                 .padding([5, 9])
                 .width(Length::Fill)
@@ -288,14 +291,14 @@ fn names_pane(app: &App) -> El<'_> {
         ]
         .spacing(8)
         .align_y(Alignment::Center),
-        input("Find a name", &app.name_search, false).on_input(Message::SearchNames),
+        input("Find a name", &app.editor.name_search, false).on_input(Message::SearchNames),
     ]
     .spacing(8);
 
-    let list: El = match app.names_shown.is_empty() {
+    let list: El = match app.editor.names_shown.is_empty() {
         true => center(muted("Nothing here")).into(),
-        false => vlist(app.names_shown.len(), app.names_offset, Message::NamesScrolled, move |i| {
-            let (name, n) = &app.names_shown[i];
+        false => vlist(app.editor.names_shown.len(), app.names_offset, Message::NamesScrolled, move |i| {
+            let (name, n) = &app.editor.names_shown[i];
             let on = chosen.is_some_and(|c| c.contains(name));
             let k = theme::t();
             let label = match name.is_empty() {
@@ -331,15 +334,15 @@ fn names_pane(app: &App) -> El<'_> {
         tools = tools.push(label_button(None, "Clear").style(theme::btn_ghost).on_press(Message::ClearNames));
         col = col.push(tools);
         if real > 0 {
-            let ready = app.rename_count > 0;
+            let ready = app.editor.rename_count > 0;
             let what = if real == 1 { "Rename to".to_string() } else { format!("Replace these {real} names with") };
             let go = ready.then_some(Message::Rename);
             col = col.push(
                 container(
                     column![
                         muted(what),
-                        input("New name", &app.rename_to, false).on_input(Message::RenameTo).on_submit_maybe(go.clone()),
-                        label_button(Some(Icon::Pencil), format!("Rename in {}", count(app.rename_count)))
+                        input("New name", &app.editor.rename_to, false).on_input(Message::RenameTo).on_submit_maybe(go.clone()),
+                        label_button(Some(Icon::Pencil), format!("Rename in {}", count(app.editor.rename_count)))
                             .style(theme::btn_primary)
                             .on_press_maybe(go),
                     ]
@@ -359,15 +362,15 @@ fn names_pane(app: &App) -> El<'_> {
 fn files_pane(app: &App) -> El<'_> {
     let k = theme::t();
     let mut col = Column::new().spacing(6).padding(10);
-    if !app.filters.is_empty() {
+    if !app.editor.filters.is_empty() {
         let mut chips = Row::new().spacing(6);
-        for (f, chosen) in &app.filters {
+        for (f, chosen) in &app.editor.filters {
             let mut shown: Vec<&str> =
                 chosen.iter().take(3).map(|n| if n.is_empty() { "(empty)" } else { n.as_str() }).collect();
             if chosen.len() > 3 {
                 shown.push("…");
             }
-            let label = format!("{}: {}", app.mode.label(f.0), shown.join(" or "));
+            let label = format!("{}: {}", app.editor.mode.label(f.0), shown.join(" or "));
             chips = chips.push(
                 button(row![text(label).size(SMALL), icon(Icon::X, 11.0)].spacing(6).align_y(Alignment::Center))
                     .padding([4, 10])
@@ -377,10 +380,10 @@ fn files_pane(app: &App) -> El<'_> {
         }
         col = col.push(chips.wrap());
     }
-    if app.shown.is_empty() {
-        let why = match (app.entries.is_empty(), app.mode) {
+    if app.editor.shown.is_empty() {
+        let why = match (app.editor.entries.is_empty(), app.editor.mode) {
             (true, _) => "No music, audiobook or video files in this folder",
-            (false, _) if !app.filters.is_empty() || !app.query.is_empty() => "No files match",
+            (false, _) if !app.editor.filters.is_empty() || !app.editor.query.is_empty() => "No files match",
             (false, Mode::Music) => "No music here. See the other tabs above.",
             (false, Mode::Video) => "No videos here. See the other tabs above.",
             (false, Mode::Books) => "No audiobooks here. A file counts as one when it is an .m4b or its genre is Audiobook.",
@@ -394,8 +397,8 @@ fn files_pane(app: &App) -> El<'_> {
         let scale = room / widths.iter().sum::<f32>();
         let px: Vec<f32> = widths.iter().map(|w| w * scale).collect();
         let head = table_head(app, &px, scale);
-        let rows = vlist(app.shown.len(), app.table_offset, Message::TableScrolled, move |i| {
-            file_row(app, &app.entries[app.shown[i]], i, &px)
+        let rows = vlist(app.editor.shown.len(), app.table_offset, Message::TableScrolled, move |i| {
+            file_row(app, &app.editor.entries[app.editor.shown[i]], i, &px)
         });
         column![head, rows].spacing(4).into()
     }))
@@ -407,10 +410,10 @@ fn files_pane(app: &App) -> El<'_> {
 fn table_head<'a>(app: &'a App, px: &[f32], scale: f32) -> El<'a> {
     let k = theme::t();
     let mut head = Row::new().height(Length::Fill).align_y(Alignment::Center);
-    for (i, (f, _)) in app.mode.columns().iter().enumerate() {
-        let name = if *f == Field::Track { "#" } else { app.mode.label(*f) };
+    for (i, (f, _)) in columns(app.editor.mode).iter().enumerate() {
+        let name = if *f == Field::Track { "#" } else { app.editor.mode.label(*f) };
         let mut r = row![line(name, 13.0).font(theme::SEMIBOLD)].spacing(4).align_y(Alignment::Center);
-        if let Some((_, down)) = app.sort.filter(|(s, _)| s == f) {
+        if let Some((_, down)) = app.editor.sort.filter(|(s, _)| s == f) {
             r = r.push(icon(if down { Icon::ChevronDown } else { Icon::ChevronUp }, 12.0).color(k.primary));
         }
         let b = button(r.height(Length::Fill)).padding(0).width(Length::Fill).height(Length::Fill).style(|_, s| {
@@ -445,7 +448,7 @@ fn table_head<'a>(app: &'a App, px: &[f32], scale: f32) -> El<'a> {
 fn file_row<'a>(app: &App, e: &'a Entry, i: usize, px: &[f32]) -> El<'a> {
     let k = theme::t();
     let mut r = Row::new().height(Length::Fill).align_y(Alignment::Center);
-    for ((f, _), w) in app.mode.columns().iter().zip(px) {
+    for ((f, _), w) in columns(app.editor.mode).iter().zip(px) {
         let s = names::to_text(&e.tags.get(*f));
         let cell: El = match (*f, s.is_empty()) {
             (Field::Title, _) if e.error.is_some() => row![
@@ -466,7 +469,7 @@ fn file_row<'a>(app: &App, e: &'a Entry, i: usize, px: &[f32]) -> El<'a> {
     button(r)
         .padding([0.0, CELL_PAD])
         .height(ROW_H - 2.0)
-        .style(theme::btn_file(app.selected.contains(&e.path), i % 2 == 1))
+        .style(theme::btn_file(app.editor.selected.contains(&e.path), i % 2 == 1))
         .on_press(Message::RowClicked(i))
         .into()
 }
@@ -474,16 +477,16 @@ fn file_row<'a>(app: &App, e: &'a Entry, i: usize, px: &[f32]) -> El<'a> {
 // ── Right: the form ───────────────────────────────────────────────────────────
 
 fn form_pane(app: &App) -> El<'_> {
-    let n = app.selected.len();
+    let n = app.editor.selected.len();
     let k = theme::t();
-    let mut targets = app.targets();
+    let mut targets = app.editor.targets();
     let Some(first) = targets.next() else {
         let help = column![
             text("Select files to edit them").size(BODY).font(theme::MEDIUM),
             muted("Ctrl+click adds a file, Shift+click a range."),
-            label_button(None, format!("Select all {}", count(app.shown.len())))
+            label_button(None, format!("Select all {}", count(app.editor.shown.len())))
                 .style(theme::btn_outline)
-                .on_press_maybe((!app.shown.is_empty()).then_some(Message::SelectAll)),
+                .on_press_maybe((!app.editor.shown.is_empty()).then_some(Message::SelectAll)),
         ]
         .spacing(10)
         .align_x(Alignment::Center);
@@ -505,14 +508,14 @@ fn form_pane(app: &App) -> El<'_> {
     if let Some(bar) = listen(app, n) {
         top = top.push(bar);
     }
-    if let Some(stem) = app.file_stem() {
+    if let Some(stem) = app.editor.file_stem() {
         col = col.push(file_name(app, stem));
     }
 
     // With several files, title and number are per file (below).
-    let own = |f: &Field| n > 1 && (*f == Field::Title || *f == app.mode.number());
+    let own = |f: &Field| n > 1 && (*f == Field::Title || *f == app.editor.mode.number());
     let mut numbers = Vec::new();
-    for f in app.mode.main().iter().copied().filter(|f| !own(f)) {
+    for f in app.editor.mode.main().iter().copied().filter(|f| !own(f)) {
         // Numbers sit two to a line.
         if f.kind() == Kind::Number || f == Field::SeriesPart {
             numbers.push(field(app, f));
@@ -530,15 +533,15 @@ fn form_pane(app: &App) -> El<'_> {
     if let Some(x) = numbers.pop() {
         col = col.push(x);
     }
-    if app.mode == Mode::Video {
+    if app.editor.mode == Mode::Video {
         col = col.push(tracks(app));
     }
     let arrow = if app.more { Icon::ChevronDown } else { Icon::ChevronRight };
-    let changed = app.mode.more().filter(|f| app.edits.contains_key(&FieldOrder(*f))).count();
+    let changed = app.editor.mode.more().filter(|f| app.editor.edits.contains_key(&FieldOrder(*f))).count();
     let label = if changed > 0 && !app.more { format!("More fields ({changed} changed)") } else { "More fields".into() };
     col = col.push(label_button(Some(arrow), label).style(theme::btn_ghost).on_press(Message::ToggleMore));
     if app.more {
-        for f in app.mode.more() {
+        for f in app.editor.mode.more() {
             col = col.push(field(app, f));
         }
     }
@@ -548,8 +551,8 @@ fn form_pane(app: &App) -> El<'_> {
 
     let body = scrollable(col.padding(Padding::new(14.0).right(18))).direction(vscroll()).style(theme::scroll);
     let mut foot = Row::new().spacing(8).padding([10, 14]);
-    let dirty = app.dirty();
-    let extra = if app.cover_edit.is_some() { app.album_mates().len() } else { 0 };
+    let dirty = app.editor.dirty();
+    let extra = if app.editor.cover_edit.is_some() { app.editor.album_mates().len() } else { 0 };
     foot = foot.push(
         label_button(Some(Icon::Check), format!("Save {}", count(n + extra)))
             .style(theme::btn_primary)
@@ -559,14 +562,14 @@ fn form_pane(app: &App) -> El<'_> {
         foot = foot.push(label_button(None, "Discard").style(theme::btn_ghost).on_press(Message::Discard));
     }
     let mut bottom = Column::new();
-    if app.mode == Mode::Video {
-        let n = app.following();
+    if app.editor.mode == Mode::Video {
+        let n = app.editor.following();
         if n > 0 {
             let label = match n {
                 1 => "Change the title in 1 audio or subtitle name too".to_string(),
                 n => format!("Change the title in {n} audio and subtitle names too"),
             };
-            let b = checkbox(app.tracks_follow).label(label).on_toggle(Message::TracksFollow).size(16).text_size(SMALL);
+            let b = checkbox(app.editor.tracks_follow).label(label).on_toggle(Message::TracksFollow).size(16).text_size(SMALL);
             bottom = bottom.push(container(b).padding(Padding::new(14.0).bottom(0)));
         }
         bottom = bottom.push(save_choice(app));
@@ -578,8 +581,8 @@ fn form_pane(app: &App) -> El<'_> {
 /// each has its own button in the list below; the bar shows the one that plays.
 fn listen(app: &App, n: usize) -> Option<El<'_>> {
     let now = app.player.now();
-    let first = app.targets().next()?;
-    if app.mode == Mode::Video || (n > 1 && now.path.is_none()) {
+    let first = app.editor.targets().next()?;
+    if app.editor.mode == Mode::Video || (n > 1 && now.path.is_none()) {
         return None;
     }
     let path = now.path.clone().unwrap_or_else(|| first.path.clone());
@@ -630,31 +633,31 @@ fn clock(seconds: f32) -> String {
 
 fn file_name(app: &App, stem: String) -> El<'_> {
     let mut head = row![muted("File name"), space().width(Length::Fill)].align_y(Alignment::Center).height(20);
-    if app.title_file().is_some() {
+    if app.editor.title_file().is_some() {
         head = head.push(small_icon(Icon::Pencil, "Same as the title", Message::FileFromTitle));
     }
-    let edited = app.file_edit.is_some();
+    let edited = app.editor.file_edit.is_some();
     if edited {
         head = head.push(small_icon(Icon::RotateCcw, "Undo this edit", Message::EditFileName(stem.clone())));
     }
-    let ext = app.targets().next().and_then(|e| e.path.extension()).map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-    let value = app.file_edit.as_deref().unwrap_or(&stem);
+    let ext = app.editor.targets().next().and_then(|e| e.path.extension()).map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let value = app.editor.file_edit.as_deref().unwrap_or(&stem);
     let field = input("", value, edited).on_input(Message::EditFileName).on_submit(Message::Save);
     column![head, row![field, muted(ext)].spacing(6).align_y(Alignment::Center)].spacing(2).into()
 }
 
 fn field(app: &App, f: Field) -> El<'_> {
-    let edit = app.edits.get(&FieldOrder(f));
-    let base = app.shared(f);
+    let edit = app.editor.edits.get(&FieldOrder(f));
+    let base = app.editor.shared(f);
     let edited = edit.is_some();
     let hint = match (&base, edit) {
         (_, Some(e)) if e.is_empty() => "Will be cleared",
         (Shared::Mixed, _) => "Different values",
         _ => "",
     };
-    let mut head = row![muted(app.mode.label(f))].align_y(Alignment::Center).height(20);
+    let mut head = row![muted(app.editor.mode.label(f))].align_y(Alignment::Center).height(20);
     head = head.push(space().width(Length::Fill));
-    if f == Field::Title && app.file_title().is_some() {
+    if f == Field::Title && app.editor.file_title().is_some() {
         head = head.push(small_icon(Icon::FilePen, "Same as the file name", Message::TitleFromFile));
     }
     if edited {
@@ -691,8 +694,8 @@ fn small_icon<'a>(i: Icon, tip: &'a str, msg: Message) -> El<'a> {
 fn cover(app: &App) -> El<'_> {
     const SIZE: f32 = 116.0;
     let k = theme::t();
-    let (handle, state) = match &app.cover_edit {
-        Some(CoverEdit::Set(_, h)) => (Some(h), "New cover"),
+    let (handle, state) = match &app.editor.cover_edit {
+        Some(CoverEdit::Set(_)) => (app.new_cover.as_ref(), "New cover"),
         Some(CoverEdit::Remove) => (None, "Will be removed"),
         None if app.covers_differ => (app.cover.as_ref(), "Covers differ"),
         None if app.cover.is_none() => (None, "No cover"),
@@ -709,12 +712,12 @@ fn cover(app: &App) -> El<'_> {
         label_button(Some(Icon::FolderOpen), "From a file…").style(theme::btn_outline).on_press(Message::PickCover),
     ]
     .spacing(6);
-    if app.cover_edit.is_some() {
+    if app.editor.cover_edit.is_some() {
         tools = tools.push(label_button(Some(Icon::RotateCcw), "Keep old").style(theme::btn_ghost).on_press(Message::RevertCover));
-        if app.mode != Mode::Video {
+        if app.editor.mode != Mode::Video {
             tools = tools.push(
-                checkbox(app.whole_album)
-                    .label(if app.mode == Mode::Books { "Whole book" } else { "Whole album" })
+                checkbox(app.editor.whole_album)
+                    .label(if app.editor.mode == Mode::Books { "Whole book" } else { "Whole album" })
                     .on_toggle(Message::WholeAlbum)
                     .size(16)
                     .text_size(SMALL),
@@ -732,7 +735,7 @@ fn cover(app: &App) -> El<'_> {
 /// Names of the audio and subtitle tracks.
 fn tracks(app: &App) -> El<'_> {
     let mut col = column![text("Audio and subtitle names").size(BODY).font(theme::MEDIUM)].spacing(8);
-    let Some(list) = app.tracks() else {
+    let Some(list) = app.editor.tracks() else {
         return col.push(muted("These videos don't have the same tracks. Select one, or similar ones, to name them.")).into();
     };
     if list.is_empty() {
@@ -751,9 +754,9 @@ fn tracks(app: &App) -> El<'_> {
                 label += &format!("  ·  {part}");
             }
         }
-        let edit = app.track_edits.get(&t.id);
+        let edit = app.editor.track_edits.get(&t.id);
         let hint = if name.is_none() { "Different names" } else { "No name" };
-        let follows = if edit.is_none() { app.followed_name(t.id) } else { None };
+        let follows = if edit.is_none() { app.editor.followed_name(t.id) } else { None };
         let edited = edit.is_some() || follows.is_some();
         let value = edit.cloned().or(follows).or(name).unwrap_or_default();
         let id = t.id;
@@ -771,7 +774,7 @@ fn save_choice(app: &App) -> El<'_> {
             .style(theme::btn_segment(direct == on))
             .on_press_maybe((direct != on).then_some(Message::SaveDirectly(on)))
     };
-    let largest = app.targets().map(Entry::size).max().unwrap_or(0);
+    let largest = app.editor.targets().map(Entry::size).max().unwrap_or(0);
     let what = match direct {
         true => "Only the tags are written, in the video itself: fast, no extra space. If saving is cut off, the old tags are put back at the next start.".to_string(),
         false => format!(
@@ -790,7 +793,7 @@ fn save_choice(app: &App) -> El<'_> {
 
 /// Number and title of each selected file.
 fn per_file(app: &App, n: usize) -> El<'_> {
-    let what = match app.mode {
+    let what = match app.editor.mode {
         Mode::Music => "Songs",
         Mode::Books => "Chapters",
         Mode::Video => "Episodes and titles",
@@ -812,19 +815,19 @@ fn per_file(app: &App, n: usize) -> El<'_> {
         return col.push(muted(format!("Select up to {MAX_ROWS} files to edit their titles and numbers here."))).into();
     }
     let now = app.player.now();
-    for e in app.targets() {
+    for e in app.editor.targets() {
         let cell = |f: Field, hint: String| {
-            let edit = app.row_edits.get(&(e.path.clone(), FieldOrder(f)));
+            let edit = app.editor.row_edits.get(&(e.path.clone(), FieldOrder(f)));
             let value = edit.cloned().unwrap_or_else(|| names::to_text(&e.tags.get(f)));
             let path = e.path.clone();
             input(&hint, &value, edit.is_some())
                 .on_input(move |s| Message::EditRow(path.clone(), f, s))
                 .on_submit(Message::Save)
         };
-        let fields = row![cell(app.mode.number(), "#".into()).width(48), cell(Field::Title, "No title".into())].spacing(6);
+        let fields = row![cell(app.editor.mode.number(), "#".into()).width(48), cell(Field::Title, "No title".into())].spacing(6);
         let name = container(line(e.file_name(), SMALL).color(theme::t().muted_fg)).clip(true).width(Length::Fill);
         let mut head = row![name].align_y(Alignment::Center);
-        if app.mode != Mode::Video && crate::player::can_play(&e.path) {
+        if app.editor.mode != Mode::Video && crate::player::can_play(&e.path) {
             head = head.push(play_button(&now, e.path.clone()));
         }
         col = col.push(column![head, fields].spacing(1));
@@ -877,7 +880,7 @@ fn folders_dialog(app: &App) -> El<'_> {
     wide_dialog(
         640.0,
         "Open a folder",
-        folder_list(app, app.mode),
+        folder_list(app, app.editor.mode),
         row![
             space().width(Length::Fill),
             label_button(None, "Cancel").style(theme::btn_ghost).on_press(Message::ShowFolders(false)),
@@ -906,7 +909,7 @@ fn rename_dialog<'a>(app: &'a App, r: &'a Renaming) -> El<'a> {
         space().width(20.0 + SCROLL_PAD),
     ];
     let head = container(head.spacing(10).align_y(Alignment::Center)).padding([7.0, CELL_PAD]).style(theme::table_head);
-    let rows = vlist(n, r.offset, Message::RenameScrolled, move |i| {
+    let rows = vlist(n, app.rename_offset, Message::RenameScrolled, move |i| {
         let (path, number) = &r.files[i];
         let to = match r.to.get(i) {
             Some(Ok(p)) => cell(folder_name(p)),
@@ -967,11 +970,11 @@ fn online_dialog<'a>(app: &'a App, o: &'a Online) -> El<'a> {
         .on_input(Message::OnlineTitle)
         .on_submit(Message::OnlineSearch);
     let by = input("", &o.by, false).on_input(Message::OnlineBy).on_submit(Message::OnlineSearch);
-    let what = if app.mode == Mode::Video { "Movie or show" } else { app.mode.label(Field::Album) };
+    let what = if app.editor.mode == Mode::Video { "Movie or show" } else { app.editor.mode.label(Field::Album) };
     let go = label_button(Some(Icon::Search), "Search").style(theme::btn_primary);
     let search = row![
         labelled(what, title.into(), Length::FillPortion(3)),
-        labelled(online::by_label(app.mode), by.into(), Length::FillPortion(2)),
+        labelled(online::by_label(app.editor.mode), by.into(), Length::FillPortion(2)),
         labelled(
             "Language",
             pick_list(online::Language::ALL, Some(app.settings.cover_language), Message::OnlineLanguage)
@@ -1006,7 +1009,7 @@ fn online_dialog<'a>(app: &'a App, o: &'a Online) -> El<'a> {
         None => muted("Click the right one. Only then are its pictures loaded."),
     };
     let mut body = column![search].spacing(12);
-    if app.mode == Mode::Video {
+    if app.editor.mode == Mode::Video {
         let have = !app.settings.tmdb_key.is_empty();
         let key: El = if have {
             row![
@@ -1032,7 +1035,7 @@ fn online_dialog<'a>(app: &'a App, o: &'a Online) -> El<'a> {
     }
     wide_dialog(
         820.0,
-        if app.mode == Mode::Video { "Find a poster online" } else { "Find a cover online" },
+        if app.editor.mode == Mode::Video { "Find a poster online" } else { "Find a cover online" },
         body.push(container(results).height(400)).into(),
         row![
             container(state).width(Length::Fill),

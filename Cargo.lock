@@ -1385,12 +1385,9 @@ dependencies = [
  "image",
  "rfd",
  "rodio",
- "serde",
- "serde_json",
  "tagsmith-core",
  "tempfile",
  "tokio",
- "ureq",
 ]
 
 [[package]]
@@ -3867,8 +3864,12 @@ version = "0.1.1"
 dependencies = [
  "fs4",
  "halo-tags",
+ "image",
  "notify",
+ "serde",
+ "serde_json",
  "tempfile",
+ "ureq",
  "walkdir",
 ]
 

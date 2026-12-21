@@ -4,6 +4,11 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use halo_tags::{Field, Value};
+
+use crate::edit::Change;
+use crate::folder::Entry;
+
 /// Each file's number, from its name. Names often hold other numbers too
 /// ("KI PI 2500 Ep 624"): the one that differs most from file to file is it.
 pub fn numbers(files: &[PathBuf]) -> Vec<Option<u32>> {
@@ -195,6 +200,92 @@ pub fn plan(files: &[(PathBuf, Option<u32>)], pattern: &str) -> Vec<Result<PathB
         Ok(t)
     };
     to.into_iter().map(judge).collect()
+}
+
+/// A renaming being prepared: numbers and pattern can be changed until every
+/// file has a name of its own.
+#[derive(Debug, Clone, Default)]
+pub struct Renaming {
+    /// With the number as typed.
+    pub files: Vec<(PathBuf, String)>,
+    pub pattern: String,
+    /// Each file's new path; empty while the pattern is wrong.
+    pub to: Vec<Result<PathBuf, String>>,
+    pub error: Option<String>,
+    /// How many different books the files are from.
+    pub books: usize,
+}
+
+impl Renaming {
+    /// `None` without files.
+    pub fn new(entries: &[&Entry]) -> Option<Renaming> {
+        let album = entries.first()?.tags.album.clone();
+        let books = entries.iter().map(|e| e.album_key()).collect::<HashSet<_>>().len();
+        let paths: Vec<PathBuf> = entries.iter().map(|e| e.path.clone()).collect();
+        let numbers = numbers(&paths);
+        let pattern = suggest(&paths, album.as_deref());
+        let mut files: Vec<_> = paths.into_iter().zip(numbers).collect();
+        // In the order of the numbers; those without one first, to be
+        // noticed.
+        files.sort_by(|(a, m), (b, n)| (m, a).cmp(&(n, b)));
+        let files = files.into_iter().map(|(p, n)| (p, n.map(|n| n.to_string()).unwrap_or_default())).collect();
+        let mut r = Renaming { files, pattern, books, ..Default::default() };
+        r.work_out();
+        Some(r)
+    }
+
+    pub fn set_pattern(&mut self, p: String) {
+        self.pattern = p;
+        self.work_out();
+    }
+
+    pub fn set_number(&mut self, i: usize, n: String) {
+        if let Some(f) = self.files.get_mut(i) {
+            f.1 = n;
+        }
+        self.work_out();
+    }
+
+    /// Leave a file as it is.
+    pub fn skip(&mut self, i: usize) {
+        if i < self.files.len() {
+            self.files.remove(i);
+            self.work_out();
+        }
+    }
+
+    fn numbered(&self) -> Vec<(PathBuf, Option<u32>)> {
+        // Chapter numbers have 16 bits in most tag formats.
+        self.files.iter().map(|(p, n)| (p.clone(), n.trim().parse::<u16>().ok().map(u32::from))).collect()
+    }
+
+    fn work_out(&mut self) {
+        self.error = check(&self.pattern).err();
+        self.to = match self.error {
+            None => plan(&self.numbered(), &self.pattern),
+            Some(_) => Vec::new(),
+        };
+    }
+
+    pub fn problems(&self) -> usize {
+        self.to.iter().filter(|t| t.is_err()).count()
+    }
+
+    pub fn ready(&self) -> bool {
+        self.error.is_none() && !self.files.is_empty() && self.problems() == 0
+    }
+
+    pub fn changes(&self) -> Vec<Change> {
+        let files = self.numbered().into_iter().zip(&self.to);
+        files
+            .filter_map(|((path, n), to)| {
+                let (n, to) = (n?, to.as_ref().ok()?.clone());
+                let title = Value::Text(Some(name(&self.pattern, n)));
+                let fields = vec![(Field::Title, title), (Field::Track, Value::Number(Some(n)))];
+                Some(Change { path, fields, rename: Some(to), ..Default::default() })
+            })
+            .collect()
+    }
 }
 
 /// Rename files, never onto an existing one. A file whose new name is another

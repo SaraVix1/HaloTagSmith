@@ -6,12 +6,14 @@ use std::path::{Path, PathBuf};
 
 use iced::keyboard::Modifiers;
 use tagsmith_core::edit::{self, Change, Saving};
+use tagsmith_core::editor::Written;
 use tagsmith_core::folder::{scan, FieldOrder, Progress};
+use tagsmith_core::mode::{Mode, Shared};
+use tagsmith_core::settings::Settings;
 use tagsmith_core::{Field, Value};
 
-use crate::app::{App, Message, Written};
-use crate::form::{Mode, Shared};
-use crate::settings::Settings;
+use crate::app::{App, Message};
+use crate::form::columns;
 
 fn wav(path: &Path, fields: Vec<(Field, Value)>) {
     let n = 1600u32;
@@ -75,7 +77,7 @@ impl Run {
     fn settle(&mut self) {
         while self.app.job.as_ref().is_some_and(|j| j.label == "Reading") {
             let root = self.app.folder.clone().unwrap();
-            let entries = scan(&root, &self.app.entries, &Progress::default());
+            let entries = scan(&root, &self.app.editor.entries, &Progress::default());
             let _ = self.app.update(Message::Scanned(root, entries));
         }
     }
@@ -89,12 +91,12 @@ impl Run {
     }
 
     fn select(&mut self, names: &[&str]) {
-        self.app.selected = names.iter().map(|n| self.path(n)).collect::<BTreeSet<_>>();
+        self.app.editor.selected = names.iter().map(|n| self.path(n)).collect::<BTreeSet<_>>();
         self.send(Message::Search(String::new()));
     }
 
     fn shown(&self) -> Vec<String> {
-        self.app.shown.iter().map(|i| self.app.entries[*i].file_name()).collect()
+        self.app.editor.shown.iter().map(|i| self.app.editor.entries[*i].file_name()).collect()
     }
 }
 
@@ -107,7 +109,7 @@ fn opens_and_splits_music_from_books() {
     let mut r = Run::new();
     assert_eq!(r.shown(), ["a.wav", "b.wav", "c.wav"]);
     r.send(Message::SetMode(Mode::Books));
-    assert_eq!((r.shown(), r.app.filter_field), (vec!["d.wav".to_string()], Field::Album));
+    assert_eq!((r.shown(), r.app.editor.filter_field), (vec!["d.wav".to_string()], Field::Album));
 }
 
 #[test]
@@ -115,19 +117,19 @@ fn ticking_names_filters_and_renames() {
     let mut r = Run::new();
     r.send(Message::NameClicked("Raja".into()));
     assert_eq!(r.shown(), ["a.wav", "b.wav"]);
-    assert_eq!((r.app.rename_to.as_str(), r.app.rename_count), ("Raja", 0));
+    assert_eq!((r.app.editor.rename_to.as_str(), r.app.editor.rename_count), ("Raja", 0));
     r.send(Message::RenameTo("Ilaiyaraaja".into()));
-    assert_eq!(r.app.rename_count, 2);
+    assert_eq!(r.app.editor.rename_count, 2);
     let to = vec![
         change(r.path("a.wav"), Field::Composers, list("Ilaiyaraaja")),
         change(r.path("b.wav"), Field::Composers, list("Ilaiyaraaja, Deva")),
     ];
     r.write(Message::Rename, to);
     // "Raja" is gone, so its tick is too: everything shows again.
-    assert!(r.app.filters.is_empty());
+    assert!(r.app.editor.filters.is_empty());
     assert_eq!(r.shown().len(), 3);
-    assert_eq!(r.app.undo.len(), 1);
-    assert!(!r.app.names_shown.iter().any(|(n, _)| n == "Raja"));
+    assert_eq!(r.app.editor.undo.len(), 1);
+    assert!(!r.app.editor.names_shown.iter().any(|(n, _)| n == "Raja"));
 }
 
 #[test]
@@ -136,30 +138,30 @@ fn shift_click_picks_ranges_and_ctrl_adds() {
     r.send(Message::RowClicked(0));
     r.send(Message::Modifiers(Modifiers::SHIFT));
     r.send(Message::RowClicked(2));
-    assert_eq!(r.app.selected.len(), 3);
+    assert_eq!(r.app.editor.selected.len(), 3);
     r.send(Message::Modifiers(Modifiers::COMMAND));
     r.send(Message::RowClicked(1));
-    assert_eq!(r.app.selected.len(), 2);
+    assert_eq!(r.app.editor.selected.len(), 2);
     r.send(Message::Modifiers(Modifiers::default()));
     r.send(Message::RowClicked(1));
-    assert_eq!(r.app.selected, BTreeSet::from([r.path("b.wav")]));
+    assert_eq!(r.app.editor.selected, BTreeSet::from([r.path("b.wav")]));
 }
 
 #[test]
 fn mixed_fields_change_only_when_asked() {
     let mut r = Run::new();
     r.select(&["a.wav", "b.wav"]);
-    assert_eq!(r.app.shared(Field::Composers), Shared::Mixed);
-    assert_eq!(r.app.shared(Field::Album), Shared::Same("Hits".into()));
+    assert_eq!(r.app.editor.shared(Field::Composers), Shared::Mixed);
+    assert_eq!(r.app.editor.shared(Field::Album), Shared::Same("Hits".into()));
     r.send(Message::Edit(Field::Composers, "x".into()));
     r.send(Message::Edit(Field::Composers, "".into()));
-    assert!(!r.app.dirty(), "typing and deleting leaves mixed values alone");
+    assert!(!r.app.editor.dirty(), "typing and deleting leaves mixed values alone");
     r.send(Message::ClearField(Field::Composers));
-    assert_eq!(r.app.edits.get(&FieldOrder(Field::Composers)).map(String::as_str), Some(""));
+    assert_eq!(r.app.editor.edits.get(&FieldOrder(Field::Composers)).map(String::as_str), Some(""));
     r.send(Message::RevertField(Field::Composers));
     r.send(Message::Edit(Field::Album, "New".into()));
     r.send(Message::Edit(Field::Album, "Hits".into()));
-    assert!(!r.app.dirty(), "typing the old value back is no edit");
+    assert!(!r.app.editor.dirty(), "typing the old value back is no edit");
 }
 
 #[test]
@@ -169,22 +171,22 @@ fn unsaved_edits_are_never_lost_or_applied_to_other_files() {
     r.send(Message::Edit(Field::Album, "New".into()));
     r.send(Message::RowClicked(2));
     assert!(r.app.asking.is_some());
-    assert_eq!(r.app.selected, BTreeSet::from([r.path("a.wav")]));
+    assert_eq!(r.app.editor.selected, BTreeSet::from([r.path("a.wav")]));
     r.send(Message::Stay);
-    assert!(r.app.asking.is_none() && r.app.dirty());
+    assert!(r.app.asking.is_none() && r.app.editor.dirty());
 
     // Save, then go on to the row that was clicked.
     r.send(Message::RowClicked(2));
     let to = vec![change(r.path("a.wav"), Field::Album, text("New"))];
     r.write(Message::SaveAndGo, to);
-    assert!(!r.app.dirty());
-    assert_eq!(r.app.selected, BTreeSet::from([r.path("c.wav")]));
+    assert!(!r.app.editor.dirty());
+    assert_eq!(r.app.editor.selected, BTreeSet::from([r.path("c.wav")]));
 
     r.send(Message::Edit(Field::Album, "Other".into()));
     r.send(Message::RowClicked(0));
     r.send(Message::DiscardAndGo);
-    assert!(!r.app.dirty());
-    assert_eq!(r.app.shared(Field::Album), Shared::Same("New".into()));
+    assert!(!r.app.editor.dirty());
+    assert_eq!(r.app.editor.shared(Field::Album), Shared::Same("New".into()));
 }
 
 #[test]
@@ -197,13 +199,13 @@ fn outside_changes_show_up_and_keep_typed_edits() {
     edit::apply(&[c], &Saving::within(r.dir.path()), &Progress::default());
     r.send(Message::FolderChanged);
     assert_eq!(r.shown().len(), 4);
-    assert_eq!(r.app.shared(Field::Title), Shared::Same("Changed outside".into()));
-    assert_eq!(r.app.edits.get(&FieldOrder(Field::Album)).map(String::as_str), Some("Mine"));
+    assert_eq!(r.app.editor.shared(Field::Title), Shared::Same("Changed outside".into()));
+    assert_eq!(r.app.editor.edits.get(&FieldOrder(Field::Album)).map(String::as_str), Some("Mine"));
 
     // The file goes away: its edits must not land on another one.
     std::fs::remove_file(r.path("a.wav")).unwrap();
     r.send(Message::FolderChanged);
-    assert!(!r.app.dirty() && r.app.selected.is_empty() && r.app.note.is_some());
+    assert!(!r.app.editor.dirty() && r.app.editor.selected.is_empty() && r.app.note.is_some());
 }
 
 #[test]
@@ -213,7 +215,7 @@ fn a_value_that_does_not_fit_saves_nothing() {
     for bad in ["19x", "7"] {
         r.send(Message::Edit(Field::Year, bad.into()));
         r.send(Message::Save);
-        assert!(r.app.job.is_none() && r.app.dirty(), "{bad}");
+        assert!(r.app.job.is_none() && r.app.editor.dirty(), "{bad}");
         assert!(r.app.note.as_ref().is_some_and(|(_, error)| *error), "{bad}");
     }
 }
@@ -223,11 +225,11 @@ fn numbers_rows_and_whole_album_covers() {
     let mut r = Run::new();
     r.select(&["a.wav", "c.wav"]);
     r.send(Message::NumberRows);
-    let track = |r: &Run, n: &str| r.app.row_edits.get(&(r.path(n), FieldOrder(Field::Track))).cloned();
+    let track = |r: &Run, n: &str| r.app.editor.row_edits.get(&(r.path(n), FieldOrder(Field::Track))).cloned();
     assert_eq!((track(&r, "a.wav").as_deref(), track(&r, "c.wav").as_deref()), (Some("1"), Some("2")));
     r.send(Message::WholeAlbum(true));
     // Same album, not selected; the book isn't part of it.
-    assert_eq!(r.app.album_mates(), [r.path("b.wav")]);
+    assert_eq!(r.app.editor.album_mates(), [r.path("b.wav")]);
 }
 
 #[test]
@@ -260,11 +262,11 @@ fn an_undo_that_fails_can_be_tried_again() {
     let mut r = Run::new();
     let c = |n: &str| change(r.path(n), Field::Title, text("Old"));
     let step = vec![c("a.wav"), c("gone.wav")];
-    r.app.undo.push(("x".into(), step.clone()));
+    r.app.editor.undo.push(("x".into(), step.clone()));
     let _ = r.app.update(Message::Undo);
     let out = edit::apply(&step, &Saving::within(r.dir.path()), &Progress::default());
     r.send(Message::Saved(Written::Undo("x".into(), step.clone()), out));
-    assert_eq!(r.app.undo.last().map(|(_, c)| c.clone()), Some(step[1..].to_vec()));
+    assert_eq!(r.app.editor.undo.last().map(|(_, c)| c.clone()), Some(step[1..].to_vec()));
     assert_eq!(r.app.failed.len(), 1);
 }
 
@@ -278,10 +280,10 @@ fn saves_exactly_what_the_form_shows() {
     r.send(Message::EditRow(r.path("b.wav"), Field::Title, "Second".into()));
     r.send(Message::CoverPicked(edit::stage_cover(&picture, &r.path("staged"))));
     r.send(Message::WholeAlbum(true));
-    let changes = r.app.changes().unwrap();
+    let changes = r.app.editor.changes().unwrap();
     r.write(Message::Save, changes);
-    assert!(!r.app.dirty() && r.app.failed.is_empty());
-    let tags = |r: &Run, n: &str| r.app.entries.iter().find(|e| e.path == r.path(n)).unwrap().tags.clone();
+    assert!(!r.app.editor.dirty() && r.app.failed.is_empty());
+    let tags = |r: &Run, n: &str| r.app.editor.entries.iter().find(|e| e.path == r.path(n)).unwrap().tags.clone();
     let (a, b, c) = (tags(&r, "a.wav"), tags(&r, "b.wav"), tags(&r, "c.wav"));
     assert_eq!((a.title.as_deref(), b.title.as_deref()), (Some("One"), Some("Second")));
     assert_eq!((a.artists.len(), b.artists.len(), c.artists.len()), (2, 2, 0));
@@ -310,7 +312,7 @@ fn dragging_a_divider_moves_width_between_two_columns() {
     assert_eq!(r.app.widths(), w, "released: the mouse no longer resizes");
     // Each mode has its own widths.
     r.send(Message::SetMode(Mode::Books));
-    assert_eq!(r.app.widths()[1], Mode::Books.columns()[1].1);
+    assert_eq!(r.app.widths()[1], columns(Mode::Books)[1].1);
     r.send(Message::SetMode(Mode::Music));
     r.send(Message::ResetColumns);
     assert_eq!(r.app.widths(), start);
@@ -320,12 +322,12 @@ fn dragging_a_divider_moves_width_between_two_columns() {
 fn each_type_has_its_own_history() {
     let mut r = Run::new();
     let dir = r.dir.path().to_path_buf();
-    assert_eq!((r.app.mode, r.app.settings.folders(Mode::Music)), (Mode::Music, &vec![dir.clone()]), "mostly music");
+    assert_eq!((r.app.editor.mode, r.app.settings.folders(Mode::Music)), (Mode::Music, &vec![dir.clone()]), "mostly music");
     r.send(Message::Home);
     assert!(r.app.folder.is_none() && r.app.picked.is_none());
     r.send(Message::Choose(Some(Mode::Books)));
     r.send(Message::Open(dir.clone(), Some(Mode::Books)));
-    assert_eq!((r.app.mode, r.shown()), (Mode::Books, vec!["d.wav".to_string()]));
+    assert_eq!((r.app.editor.mode, r.shown()), (Mode::Books, vec!["d.wav".to_string()]));
     r.send(Message::Forget(Mode::Music, dir.clone()));
     assert!(r.app.settings.folders(Mode::Music).is_empty());
     assert_eq!(r.app.settings.folders(Mode::Books), &vec![dir.clone()]);
@@ -336,7 +338,7 @@ fn each_type_has_its_own_history() {
     assert!(r.app.folder.is_none() && r.app.note.as_ref().is_some_and(|(n, _)| n.starts_with("Can't open")));
     assert_eq!(r.app.picked, Some(Mode::Books));
 
-    let again = Settings::parse(&serde_json::to_string(&r.app.settings).unwrap());
+    let again = Settings::parse(&r.app.settings.to_text());
     assert_eq!(again.folders(Mode::Books), &vec![dir]);
 }
 
@@ -356,25 +358,25 @@ fn renaming_a_book_sets_names_titles_and_numbers() {
     assert!(r.app.job.is_none(), "one has no number");
     r.send(Message::RenameSkip(0));
     r.send(Message::RenamePattern("Dune ###".into()));
-    r.app.selected = BTreeSet::from([r.path("Dune Ep 9.wav")]);
+    r.app.editor.selected = BTreeSet::from([r.path("Dune Ep 9.wav")]);
     let changes = r.app.renaming.as_ref().unwrap().changes();
     r.write(Message::RenameFiles, changes);
     assert_eq!(r.shown(), ["Dune 009.wav", "Dune 010.wav", "Intro.wav"]);
-    assert_eq!(r.app.selected, BTreeSet::from([r.path("Dune 009.wav")]));
-    let t = r.app.entries.iter().find(|e| e.path == r.path("Dune 009.wav")).unwrap().tags.clone();
+    assert_eq!(r.app.editor.selected, BTreeSet::from([r.path("Dune 009.wav")]));
+    let t = r.app.editor.entries.iter().find(|e| e.path == r.path("Dune 009.wav")).unwrap().tags.clone();
     assert_eq!((t.title.as_deref(), t.track), (Some("Dune 009"), Some(9)));
 
-    let (what, step) = r.app.undo.last().cloned().unwrap();
+    let (what, step) = r.app.editor.undo.last().cloned().unwrap();
     let _ = r.app.update(Message::Undo);
     let out = edit::apply(&step, &Saving::within(r.dir.path()), &Progress::default());
     r.send(Message::Saved(Written::Undo(what, step), out));
     assert_eq!(r.shown(), ["Dune Ep 10.wav", "Dune Ep 9.wav", "Intro.wav"]);
-    assert!(r.app.entries.iter().all(|e| e.tags.title.is_none() && e.tags.track.is_none() || e.file_name().len() == 5));
+    assert!(r.app.editor.entries.iter().all(|e| e.tags.title.is_none() && e.tags.track.is_none() || e.file_name().len() == 5));
 }
 
 #[test]
 fn a_cover_found_online_becomes_a_normal_cover_edit() {
-    use crate::online::{Answer, Found};
+    use tagsmith_core::online::{Answer, Found};
     let mut r = Run::new();
     r.select(&["a.wav"]);
     r.send(Message::OpenOnline);
@@ -384,7 +386,7 @@ fn a_cover_found_online_becomes_a_normal_cover_edit() {
     r.send(Message::OnlineFound(1, Answer { found: vec![f.clone()], ..Default::default() }));
     // Shortcuts don't reach the files behind the dialog.
     r.send(Message::Shortcut('a'));
-    assert_eq!(r.app.selected.len(), 1);
+    assert_eq!(r.app.editor.selected.len(), 1);
     // Only names until one is confirmed.
     let o = r.app.online.as_ref().unwrap();
     assert!(o.chosen.is_none() && o.thumbs.is_empty() && o.found.as_ref().unwrap().len() == 1);
@@ -403,10 +405,10 @@ fn a_cover_found_online_becomes_a_normal_cover_edit() {
 
     let cover = edit::stage_data(b"\x89PNG\r\n\x1a\nart".to_vec(), &r.path("staged")).unwrap();
     r.send(Message::OnlinePicked(1, Ok(cover.clone())));
-    assert!(!r.app.dirty(), "from an earlier search");
+    assert!(!r.app.editor.dirty(), "from an earlier search");
     r.send(Message::OnlinePicked(2, Ok(cover.clone())));
-    assert!(r.app.online.is_none() && r.app.dirty());
-    let changes = r.app.changes().unwrap();
+    assert!(r.app.online.is_none() && r.app.editor.dirty());
+    let changes = r.app.editor.changes().unwrap();
     r.write(Message::Save, changes);
     assert!(edit::cover(&r.path("a.wav")).is_some());
 
@@ -427,7 +429,7 @@ fn a_cover_found_online_becomes_a_normal_cover_edit() {
     r.send(Message::CloseOnline);
     let late = r.app.searches;
     r.send(Message::OnlinePicked(late, Ok(cover)));
-    assert!(!r.app.dirty());
+    assert!(!r.app.editor.dirty());
 }
 
 #[test]
@@ -435,35 +437,35 @@ fn track_names_follow_the_title() {
     use tagsmith_core::video::{Track, TrackKind};
     let mut r = Run::new();
     r.select(&["a.wav"]);
-    r.app.mode = Mode::Video;
+    r.app.editor.mode = Mode::Video;
     let track = |id, kind, name: &str| Track { id, kind, language: String::new(), codec: String::new(), name: name.into() };
     let path = r.path("a.wav");
-    let e = r.app.entries.iter_mut().find(|e| e.path == path).unwrap();
+    let e = r.app.editor.entries.iter_mut().find(|e| e.path == path).unwrap();
     e.tags.title = Some("Old Name".into());
     e.tracks = vec![
         track(1, TrackKind::Audio, "Old Name - Tamil"),
         track(2, TrackKind::Audio, "Commentary"),
         track(3, TrackKind::Subtitle, "Old Name - English"),
     ];
-    let names = |r: &Run| r.app.changes().unwrap().first().map(|c| c.tracks.clone()).unwrap_or_default();
+    let names = |r: &Run| r.app.editor.changes().unwrap().first().map(|c| c.tracks.clone()).unwrap_or_default();
     let owned = |l: &[(u64, &str)]| l.iter().map(|(i, n)| (*i, n.to_string())).collect::<Vec<_>>();
     let _ = r.app.update(Message::Edit(Field::Title, "New".into()));
-    assert_eq!(r.app.following(), 2);
+    assert_eq!(r.app.editor.following(), 2);
     assert_eq!(names(&r), owned(&[(1, "New - Tamil"), (3, "New - English")]));
-    assert_eq!(r.app.followed_name(3).as_deref(), Some("New - English"));
+    assert_eq!(r.app.editor.followed_name(3).as_deref(), Some("New - English"));
     // Typed by hand wins, also the old name typed back.
     let _ = r.app.update(Message::EditTrack(1, "Mine".into()));
     let _ = r.app.update(Message::EditTrack(3, "Old Name - English".into()));
     assert_eq!(names(&r), owned(&[(1, "Mine")]));
-    r.app.track_edits.clear();
+    r.app.editor.track_edits.clear();
     let _ = r.app.update(Message::TracksFollow(false));
     assert_eq!(names(&r), []);
     let _ = r.app.update(Message::Discard);
-    assert!(r.app.tracks_follow && !r.app.dirty());
+    assert!(r.app.editor.tracks_follow && !r.app.editor.dirty());
     // The file's name as the title.
     let _ = r.app.update(Message::TitleFromFile);
     assert_eq!(names(&r), owned(&[(1, "a - Tamil"), (3, "a - English")]));
-    assert_eq!(r.app.file_title(), None);
+    assert_eq!(r.app.editor.file_title(), None);
 }
 
 #[test]
@@ -471,24 +473,24 @@ fn the_file_name_is_edited_with_the_tags() {
     let mut r = Run::new();
     r.select(&["a.wav"]);
     r.send(Message::EditFileName("b".into()));
-    assert!(r.app.changes().is_err(), "b.wav is there already");
+    assert!(r.app.editor.changes().is_err(), "b.wav is there already");
     r.send(Message::EditFileName("x/y".into()));
-    assert!(r.app.changes().is_err());
+    assert!(r.app.editor.changes().is_err());
     r.send(Message::EditFileName("a".into()));
-    assert!(!r.app.dirty());
+    assert!(!r.app.editor.dirty());
     r.send(Message::Edit(Field::Title, "First: one?".into()));
     r.send(Message::FileFromTitle);
-    assert_eq!(r.app.file_edit.as_deref(), Some("First - one"));
-    let changes = r.app.changes().unwrap();
+    assert_eq!(r.app.editor.file_edit.as_deref(), Some("First - one"));
+    let changes = r.app.editor.changes().unwrap();
     r.write(Message::Save, changes);
     assert!(r.path("First - one.wav").exists() && !r.path("a.wav").exists());
-    assert!(!r.app.dirty() && r.app.file_stem().as_deref() == Some("First - one"), "still selected");
-    let undo = r.app.undo.last().unwrap().1.clone();
+    assert!(!r.app.editor.dirty() && r.app.editor.file_stem().as_deref() == Some("First - one"), "still selected");
+    let undo = r.app.editor.undo.last().unwrap().1.clone();
     let _ = r.app.update(Message::Undo);
     let out = edit::apply(&undo, &Saving::within(r.dir.path()), &Progress::default());
     r.send(Message::Saved(Written::Undo("x".into(), undo), out));
     assert!(r.path("a.wav").exists());
-    assert_eq!(r.app.file_stem().as_deref(), Some("a"));
+    assert_eq!(r.app.editor.file_stem().as_deref(), Some("a"));
 }
 
 #[test]
@@ -503,7 +505,7 @@ fn it_plays_only_what_is_selected() {
     // Saving closes the file and opens it again, under its new name.
     r.send(Message::Listen(r.path("a.wav")));
     r.send(Message::EditFileName("z".into()));
-    let changes = r.app.changes().unwrap();
+    let changes = r.app.editor.changes().unwrap();
     r.write(Message::Save, changes);
     assert_eq!(r.app.player.now().path, Some(r.path("z.wav")));
     r.send(Message::Home);
@@ -519,15 +521,15 @@ fn a_folder_opened_as_audiobooks_shows_books_without_the_genre() {
     let mut r = Run { app: App::new(Settings::default()), dir };
     let root = r.dir.path().to_path_buf();
     r.send(Message::Open(root.clone(), Some(Mode::Books)));
-    assert_eq!((r.app.mode, r.shown().len(), r.app.count_of(Mode::Music)), (Mode::Books, 2, 0));
+    assert_eq!((r.app.editor.mode, r.shown().len(), r.app.editor.count_of(Mode::Music)), (Mode::Books, 2, 0));
     // It stays that way while they get their genre one by one.
     r.select(&["1.wav"]);
     r.send(Message::Edit(Field::Genres, "Audiobook".into()));
-    let changes = r.app.changes().unwrap();
+    let changes = r.app.editor.changes().unwrap();
     r.write(Message::Save, changes);
     assert_eq!(r.shown().len(), 2);
     r.send(Message::Open(root, Some(Mode::Music)));
-    assert_eq!((r.shown().len(), r.app.count_of(Mode::Books)), (1, 1));
+    assert_eq!((r.shown().len(), r.app.editor.count_of(Mode::Books)), (1, 1));
 }
 
 #[test]
@@ -538,5 +540,5 @@ fn escape_closes_the_question_and_keeps_the_edits() {
     r.send(Message::Search("b".into()));
     assert!(r.app.asking.is_some());
     r.send(Message::Escape);
-    assert!(r.app.asking.is_none() && r.app.dirty() && r.app.query.is_empty());
+    assert!(r.app.asking.is_none() && r.app.editor.dirty() && r.app.editor.query.is_empty());
 }

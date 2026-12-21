@@ -33,8 +33,8 @@ Halo has a small built-in tag editor for a single song or a whole album. Tagsmit
 
 Pure Rust with an Iced UI, to match Halo.
 
-- `crates/tagsmith-core`: scanning, filtering, bulk edits, renaming, undo and folder watching, without any UI. `video/` reads and writes video tags itself. Uses `halo-tags` from the Halo repository, pinned to a commit in its `Cargo.toml`.
-- `crates/tagsmith-app`: the window. `app.rs` holds the state and what each message does; `view.rs` only draws.
+- `crates/tagsmith-core`: everything except the screen, so that another app (Android, say) can be built on it. `editor.rs` is the open folder as the user works on it: filters, selection, typed edits, what Save writes, undo. Around it: scanning, writing tags, renaming, folder watching, video tags (`video/`), covers online and settings. It must not depend on a UI library. Uses `halo-tags` from the Halo repository, pinned to a commit in its `Cargo.toml`.
+- `crates/tagsmith-app`: the desktop app. `app.rs` passes what the user does to the editor and runs the slow work in the background; `view.rs` only draws; `player.rs` plays sound; `settings.rs` says where files live.
 
 ```bash
 cargo run -p halo-tagsmith -- ~/Music/SomeFolder   # the folder is optional
