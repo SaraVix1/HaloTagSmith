@@ -320,14 +320,17 @@ fn keys(f: Field) -> &'static [&'static [u8]] {
 
 const DATE: &[u8] = b"\xa9day";
 
-/// An `ilst` item: its key and first value.
-fn item(kind: Kind, b: &[u8]) -> Option<(Vec<u8>, u32, &[u8])> {
-    let data = find(b, &[b"data"])?;
+/// An `ilst` item: its key and its values, each with its type.
+type Item<'a> = (Vec<u8>, Vec<(u32, &'a [u8])>);
+
+fn item(kind: Kind, b: &[u8]) -> Option<Item<'_>> {
+    let data = parts(b).ok()?.0.into_iter().filter(|p| &p.kind == b"data").map(|p| &b[p.body..p.end]);
+    let values = data.map(|d| Some((u32_at(d, 0)? & 0xff_ffff, d.get(8..)?))).collect::<Option<Vec<_>>>()?;
     let key = match &kind {
         b"----" => find(b, &[b"name"])?.get(4..)?.to_ascii_uppercase(),
         k => k.to_vec(),
     };
-    Some((key, u32_at(data, 0)? & 0xff_ffff, data.get(8..)?))
+    (!values.is_empty()).then_some((key, values))
 }
 
 fn new_item(key: &[u8], kind: u32, value: &[u8]) -> Vec<u8> {
@@ -364,13 +367,16 @@ fn read_tags(udta: &[u8]) -> Result<(Tags, Option<Vec<u8>>), String> {
     let mut cover = None;
     let list = ilst(udta)?.unwrap_or(&[]);
     for p in parts(list)?.0 {
-        let Some((key, kind, v)) = item(p.kind, &list[p.body..p.end]) else { continue };
-        if key == b"covr" {
-            cover = cover.or(Some(v.to_vec()).filter(|v| !v.is_empty()));
-            continue;
+        let Some((key, values)) = item(p.kind, &list[p.body..p.end]) else { continue };
+        for (kind, v) in values {
+            if key == b"covr" {
+                cover = cover.or(Some(v.to_vec()).filter(|v| !v.is_empty()));
+                continue;
+            }
+            let numeric = matches!(kind, 0 | NUMBER) && matches!(&key[..], b"tvsn" | b"tves" | b"gnre");
+            let text = if numeric { v.iter().fold(0u64, |n, b| n << 8 | *b as u64).to_string() } else { String::from_utf8_lossy(v).into_owned() };
+            items.push((key.clone(), text));
         }
-        let numeric = matches!(kind, 0 | NUMBER) && matches!(&key[..], b"tvsn" | b"tves" | b"gnre");
-        items.push((key, if numeric { v.iter().fold(0u64, |n, b| n << 8 | *b as u64).to_string() } else { String::from_utf8_lossy(v).into_owned() }));
     }
     // QuickTime's older form, straight in `udta`: length, language, text.
     for p in parts(udta)?.0.into_iter().filter(|p| p.kind[0] == 0xa9) {
@@ -380,16 +386,16 @@ fn read_tags(udta: &[u8]) -> Result<(Tags, Option<Vec<u8>>), String> {
             items.push((p.kind.to_vec(), String::from_utf8_lossy(t).into_owned()));
         }
     }
-    let get = |k: &[u8]| items.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone()).filter(|v| !v.is_empty());
+    let all = |k: &[u8]| -> Vec<String> { items.iter().filter(|(key, v)| key == k && !v.is_empty()).map(|(_, v)| v.clone()).collect() };
     let mut tags = Tags::default();
     for f in super::FIELDS {
-        let Some(v) = keys(f).iter().filter(|k| **k != b"gnre").find_map(|k| get(k)) else { continue };
-        let v = if f.kind() == halo_tags::Kind::List { Ok(halo_tags::Value::List(vec![v])) } else { crate::names::from_text(f, &v) };
+        let Some(v) = keys(f).iter().filter(|k| **k != b"gnre").map(|k| all(k)).find(|v| !v.is_empty()) else { continue };
+        let v = if f.kind() == halo_tags::Kind::List { Ok(halo_tags::Value::List(v)) } else { crate::names::from_text(f, &v[0]) };
         if let Ok(v) = v {
             tags.set(f, v);
         }
     }
-    set_date(&mut tags, get(DATE));
+    set_date(&mut tags, all(DATE).into_iter().next());
     Ok((tags, cover))
 }
 
@@ -467,4 +473,22 @@ fn edit_udta(udta: &[u8], edit: &Edit) -> Result<Vec<u8>, String> {
         },
         &more,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn several_values_of_one_tag_are_all_read() {
+        let two = |a: &[u8], b: &[u8]| {
+            let data = |v: &[u8]| make(b"data", &[&[0, 0, 0, 1, 0, 0, 0, 0], v].concat());
+            make(b"\xa9ART", &[data(a), data(b)].concat())
+        };
+        let list = [new_item(b"\xa9gen", TEXT, b"Drama"), new_item(b"\xa9gen", TEXT, b"Family"), two(b"One", b"Two")].concat();
+        let hdlr = make(b"hdlr", &[&[0; 8][..], b"mdirappl", &[0; 9]].concat());
+        let udta = make(b"meta", &[&[0; 4][..], &hdlr, &make(b"ilst", &list)].concat());
+        let (tags, _) = read_tags(&udta).unwrap();
+        assert_eq!((tags.genres, tags.artists), (vec!["Drama".into(), "Family".into()], vec!["One".into(), "Two".into()]));
+    }
 }

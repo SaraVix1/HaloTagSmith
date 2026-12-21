@@ -110,16 +110,23 @@ pub fn to(file: &Path, name: &str) -> Result<PathBuf, String> {
 }
 
 /// Subtitles beside a video that players find by its name ("Movie.en.srt"),
-/// with their names once the video is called `to`.
+/// with their names once the video is called `to`. "Movie.Part2.srt" isn't
+/// Movie's when there is a "Movie.Part2.mkv".
 pub(crate) fn subtitles(video: &Path, to: &Path) -> Vec<(PathBuf, PathBuf)> {
     let (old, new) = (stem(video), stem(to));
     let beside = video.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten();
-    let files = beside.filter_map(|f| {
-        let name = f.file_name().into_string().ok()?;
+    let beside: Vec<PathBuf> = beside.map(|f| f.path()).collect();
+    let others: Vec<String> =
+        beside.iter().filter(|p| crate::video::is_video(p)).map(|p| format!("{}.", stem(p))).filter(|s| s.len() > old.len() + 1).collect();
+    let files = beside.iter().filter_map(|f| {
+        let name = f.file_name()?.to_str()?;
+        if others.iter().any(|o| name.starts_with(o)) {
+            return None;
+        }
         let rest = name.strip_prefix(&old)?.strip_prefix('.')?;
         let ext = rest.rsplit('.').next()?.to_lowercase();
         let ours = ["srt", "ass", "ssa", "sub", "idx", "vtt", "sup"].contains(&ext.as_str());
-        ours.then(|| (f.path(), to.with_file_name(format!("{new}.{rest}"))))
+        ours.then(|| (f.clone(), to.with_file_name(format!("{new}.{rest}"))))
     });
     files.collect()
 }

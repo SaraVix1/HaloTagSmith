@@ -57,6 +57,11 @@ impl Player {
     }
 
     pub fn seek(&self, to: Duration) {
+        let now = self.now();
+        // At its end the file was closed: open it again there.
+        if let Some(path) = now.path.filter(|_| !now.playing && now.position.is_zero()) {
+            return self.load(path, to, false);
+        }
         self.set(|n| n.position = to);
         self.send(Command::Seek(to));
     }
@@ -288,5 +293,22 @@ mod tests {
         player.release();
         assert_eq!(player.now(), Now::default());
         assert!(!can_play(Path::new("a.OPUS")) && can_play(&p));
+    }
+
+    /// After the end nothing is loaded any more, but the bar can be moved.
+    #[test]
+    fn moving_the_bar_after_the_end_loads_the_file_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("ended.mp3");
+        std::fs::write(&p, "not music").unwrap();
+        let player = Player::default();
+        player.set(|n| *n = Now { path: Some(p.clone()), length: Some(Duration::from_secs(9)), ..Default::default() });
+        player.seek(Duration::from_secs(3));
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while player.now().error.is_none() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // (That it can't be played shows that it was opened.)
+        assert!(player.now().error.is_some(), "{:?}", player.now());
     }
 }

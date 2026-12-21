@@ -18,9 +18,6 @@ pub struct Settings {
     pub music_folders: Vec<PathBuf>,
     pub book_folders: Vec<PathBuf>,
     pub video_folders: Vec<PathBuf>,
-    /// From before there was a list per type.
-    #[serde(skip_serializing)]
-    recent: Vec<PathBuf>,
     /// Relative column widths of the file list; empty = the defaults.
     pub music_columns: Vec<f32>,
     pub book_columns: Vec<f32>,
@@ -44,16 +41,7 @@ impl Settings {
     }
 
     pub fn parse(text: &str) -> Settings {
-        let mut s: Settings = serde_json::from_str(text).unwrap_or_default();
-        // It isn't known which they were: list them under both.
-        for r in std::mem::take(&mut s.recent) {
-            for list in [&mut s.music_folders, &mut s.book_folders] {
-                if !list.contains(&r) {
-                    list.push(r.clone());
-                }
-            }
-        }
-        s
+        serde_json::from_str(text).unwrap_or_default()
     }
 
     /// Best effort: the app works the same without it.

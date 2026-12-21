@@ -263,6 +263,8 @@ pub struct App {
     pub picked: Option<Mode>,
     /// Opened without a type: choose it by the files.
     guess: bool,
+    /// Opened as audiobooks, but no file is marked as one: all audio is.
+    all_books: bool,
     pub folders_open: bool,
     pub entries: Vec<Entry>,
     pub mode: Mode,
@@ -346,6 +348,7 @@ impl App {
             folder: None,
             picked: None,
             guess: false,
+            all_books: false,
             folders_open: false,
             entries: Vec::new(),
             mode: Mode::Music,
@@ -459,7 +462,7 @@ impl App {
     }
 
     pub fn count_of(&self, m: Mode) -> usize {
-        self.entries.iter().filter(|e| m.has(e)).count()
+        self.entries.iter().filter(|e| self.is_in(m, e)).count()
     }
 
     // ── Update ────────────────────────────────────────────────────────────────
@@ -538,6 +541,10 @@ impl App {
                                 // (The last of equals wins: Music.)
                                 let most = Mode::ALL.into_iter().rev().max_by_key(|m| self.count_of(*m));
                                 self.set_mode(most.unwrap_or(Mode::Music));
+                            } else if self.mode == Mode::Books && self.count_of(Mode::Books) == 0 && self.count_of(Mode::Music) > 0 {
+                                self.all_books = true;
+                                let n = "No file here is marked as an audiobook, so all are shown as one. Give them the genre Audiobook for Halo to know too.";
+                                self.note = Some((n.into(), false));
                             }
                             self.settings.opened(self.mode, &root);
                             self.settings.save();
@@ -1011,6 +1018,9 @@ impl App {
             }
             Message::CloseRename => self.renaming = None,
             Message::Escape => {
+                if self.asking.take().is_some() || !std::mem::take(&mut self.failed).is_empty() {
+                    return Task::none();
+                }
                 self.online = None;
                 self.renaming = None;
                 self.folders_open = false;
@@ -1336,7 +1346,14 @@ impl App {
     // ── What is shown ─────────────────────────────────────────────────────────
 
     fn in_mode(&self, e: &Entry) -> bool {
-        self.mode.has(e)
+        self.is_in(self.mode, e)
+    }
+
+    fn is_in(&self, m: Mode, e: &Entry) -> bool {
+        match self.all_books && !e.is_video() {
+            true => m == Mode::Books,
+            false => m.has(e),
+        }
     }
 
     fn refresh(&mut self) -> Task<Message> {

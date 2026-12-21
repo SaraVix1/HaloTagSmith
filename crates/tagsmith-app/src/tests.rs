@@ -336,11 +336,8 @@ fn each_type_has_its_own_history() {
     assert!(r.app.folder.is_none() && r.app.note.as_ref().is_some_and(|(n, _)| n.starts_with("Can't open")));
     assert_eq!(r.app.picked, Some(Mode::Books));
 
-    // From before there were types: under both.
-    let s = Settings::parse(r#"{"light":true,"recent":["/a","/b"]}"#);
-    assert_eq!((s.folders(Mode::Music).len(), s.folders(Mode::Books).len(), s.folders(Mode::Video).len()), (2, 2, 0));
-    let again = Settings::parse(&serde_json::to_string(&s).unwrap());
-    assert_eq!(again.folders(Mode::Music), s.folders(Mode::Music));
+    let again = Settings::parse(&serde_json::to_string(&r.app.settings).unwrap());
+    assert_eq!(again.folders(Mode::Books), &vec![dir]);
 }
 
 #[test]
@@ -511,4 +508,35 @@ fn it_plays_only_what_is_selected() {
     assert_eq!(r.app.player.now().path, Some(r.path("z.wav")));
     r.send(Message::Home);
     assert_eq!(r.app.player.now().path, None);
+}
+
+#[test]
+fn a_folder_opened_as_audiobooks_shows_books_without_the_genre() {
+    let dir = tempfile::tempdir().unwrap();
+    for n in ["1.wav", "2.wav"] {
+        wav(&dir.path().join(n), vec![(Field::Album, text("Dune"))]);
+    }
+    let mut r = Run { app: App::new(Settings::default()), dir };
+    let root = r.dir.path().to_path_buf();
+    r.send(Message::Open(root.clone(), Some(Mode::Books)));
+    assert_eq!((r.app.mode, r.shown().len(), r.app.count_of(Mode::Music)), (Mode::Books, 2, 0));
+    // It stays that way while they get their genre one by one.
+    r.select(&["1.wav"]);
+    r.send(Message::Edit(Field::Genres, "Audiobook".into()));
+    let changes = r.app.changes().unwrap();
+    r.write(Message::Save, changes);
+    assert_eq!(r.shown().len(), 2);
+    r.send(Message::Open(root, Some(Mode::Music)));
+    assert_eq!((r.shown().len(), r.app.count_of(Mode::Books)), (1, 1));
+}
+
+#[test]
+fn escape_closes_the_question_and_keeps_the_edits() {
+    let mut r = Run::new();
+    r.select(&["a.wav"]);
+    r.send(Message::Edit(Field::Title, "X".into()));
+    r.send(Message::Search("b".into()));
+    assert!(r.app.asking.is_some());
+    r.send(Message::Escape);
+    assert!(r.app.asking.is_none() && r.app.dirty() && r.app.query.is_empty());
 }

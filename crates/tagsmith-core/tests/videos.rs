@@ -320,3 +320,38 @@ fn renaming_takes_the_subtitles_along_and_undo_brings_them_back() {
     assert!(out.failed.is_empty(), "{:?}", out.failed);
     assert!(old.exists() && d.path().join("Old.en.srt").exists());
 }
+
+#[test]
+fn renaming_leaves_another_videos_subtitles_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let at = |n: &str| d.path().join(n);
+    for n in ["Movie.mkv", "Movie.Part2.mkv", "Movie.en.srt", "Movie.2.srt", "Movie.Part2.srt", "Movie.Part2.en.srt"] {
+        std::fs::write(at(n), "1").unwrap();
+    }
+    // (Only the name is changed; what is in the file doesn't matter.)
+    if !make(&at("Movie.mkv"), &[]) {
+        return;
+    }
+    let _ = std::fs::remove_file(at("Movie.srt"));
+    let change = Change { path: at("Movie.mkv"), rename: Some(at("New.mkv")), ..Default::default() };
+    let out = edit::apply(&[change], &Saving::within(&at("keep")), &Progress::default());
+    assert!(out.failed.is_empty(), "{:?}", out.failed);
+    for n in ["New.mkv", "New.en.srt", "New.2.srt", "Movie.Part2.mkv", "Movie.Part2.srt", "Movie.Part2.en.srt"] {
+        assert!(at(n).exists(), "{n}");
+    }
+}
+
+#[test]
+fn an_episode_with_a_leading_zero_can_be_saved() {
+    let d = tempfile::tempdir().unwrap();
+    for name in ["a.mp4", "a.mkv"] {
+        let p = d.path().join(name);
+        if !make(&p, &[]) {
+            return;
+        }
+        let change = Change { path: p.clone(), fields: vec![(Field::SeriesPart, text("01"))], ..Default::default() };
+        let out = edit::apply(&[change], &Saving::within(d.path()), &Progress::default());
+        assert!(out.failed.is_empty(), "{:?}", out.failed);
+        assert_eq!(video::read(&p).unwrap().tags.series_part.unwrap().trim_start_matches('0'), "1");
+    }
+}

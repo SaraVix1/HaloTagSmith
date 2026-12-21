@@ -10,7 +10,7 @@ A fast, native tag editor for music, audiobooks and videos, from the same family
 - **Work on one folder at a time.** Tagsmith loads only the folder you pick, not a whole library.
 - **Live folder watching.** Changes made to the files outside the app show up automatically.
 - **Full-fledged music tag editing.** Filter by any field (composer, artist, album artist, album, genre and more), select whole groups of related names, and bulk edit them.
-- **Audiobook editor.** Edit audiobook metadata (title, author, narrator, series, description and cover) with the same bulk-edit workflow, and the title and number of each chapter file. A file counts as an audiobook when it is an `.m4b` or its genre is Audiobook, as in Halo.
+- **Audiobook editor.** Edit audiobook metadata (title, author, narrator, series, description and cover) with the same bulk-edit workflow, and the title and number of each chapter file. A file counts as an audiobook when it is an `.m4b` or its genre is Audiobook, as in Halo. A folder opened as Audiobooks shows all its audio there when no file is marked like that.
 - **Rename the files of a book.** One pattern (`Ponniyin Selvan ###`) names all files by the number found in their old names. The chapter title and number in the tags are set to match.
 - **Video editor.** Title, show, season, episode, date, director, cast, description, cover and more, and the names of the audio and subtitle tracks. Picture and sound are never touched. Save through a checked copy, or directly in the file (fast, no extra space; if it is cut off, the old tags are put back at the next start).
 - **Edits are written into the files.** Every change is saved in the file tags themselves, not only in a database.

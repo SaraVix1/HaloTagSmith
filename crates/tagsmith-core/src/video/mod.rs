@@ -237,6 +237,10 @@ fn verify(path: &Path, mkv: bool, edit: &Edit) -> Result<(), String> {
             // Clearing the year clears the date and the other way round only
             // in part: covered by the pair's own test.
             (Field::Year | Field::OriginalDate, _) => true,
+            // MP4 stores a number: "01" comes back as "1".
+            (Field::SeriesPart, Value::Text(Some(s))) if !mkv => {
+                info.tags.series_part.as_deref().and_then(|n| n.parse::<u32>().ok()) == s.trim().parse().ok()
+            }
             _ => names::to_text(&info.tags.get(*f)).trim() == names::to_text(v).trim(),
         };
         if !same {
