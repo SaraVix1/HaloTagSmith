@@ -8,11 +8,12 @@ use std::time::Duration;
 use iced::keyboard::{self, Modifiers};
 use iced::widget::{image, text_editor};
 use iced::{mouse, window, Subscription, Task};
-use tagsmith_core::edit::{self, check_all, Change, Outcome, Saving};
+use tagsmith_core::crop::{Area, Crop, Shape};
+use tagsmith_core::edit::{self, check_all, Change, NewCover, Outcome, Preview, Saving};
 use tagsmith_core::editor::{count, CoverEdit, Editor, Written};
 use tagsmith_core::folder::{self, Entry, FieldOrder, Progress};
 use tagsmith_core::mode::{Mode, Shared};
-use tagsmith_core::online::{self, Answer, Ask, Choice, Language};
+use tagsmith_core::online::{self, Answer, Ask, Choice, Found, Language};
 use tagsmith_core::rename::Renaming;
 use tagsmith_core::settings::Settings;
 use tagsmith_core::video::{self, SaveMode};
@@ -74,7 +75,7 @@ pub enum Message {
     Description(text_editor::Action),
     ToggleMore,
     PickCover,
-    CoverPicked(Result<(PathBuf, Vec<u8>), String>),
+    CoverPicked(Result<NewCover, String>),
     /// Play this file, or pause / go on when it is the loaded one.
     Listen(PathBuf),
     /// The position bar is dragged (seconds) / let go.
@@ -97,14 +98,27 @@ pub enum Message {
     OnlineChoose(Option<usize>),
     /// Search, choice, picture.
     OnlineThumb(u64, usize, usize, Option<image::Handle>),
+    /// More pictures of the chosen one.
+    OnlineOthers(u64, usize, Vec<Found>),
     OnlinePick(usize),
-    OnlinePicked(u64, Result<(PathBuf, Vec<u8>), String>),
+    OnlinePicked(u64, Result<NewCover, String>),
     /// The TMDB key as typed; saved (and used) by `SaveKey`, empty = none.
     OnlineKey(String),
     SaveKey(String),
     CloseOnline,
     RemoveCover,
     RevertCover,
+    /// The cover large, over the window.
+    Enlarge(bool),
+    /// Crop the new cover, else the one in the file.
+    OpenCrop,
+    CropReady(u64, Result<(Arc<Vec<u8>>, Preview), String>),
+    CropShape(Shape),
+    CropTo(Area),
+    CropWhole,
+    ApplyCrop,
+    Cropped(u64, Result<NewCover, String>),
+    CloseCrop,
     WholeAlbum(bool),
     CoverLoaded(u64, Option<image::Handle>, bool),
     EditTrack(u64, String),
@@ -190,6 +204,17 @@ pub struct Drag {
     widths: Vec<f32>,
 }
 
+/// The crop dialog.
+pub struct Cropping {
+    /// Which opening of the dialog this is.
+    n: u64,
+    /// The picture, once it is loaded.
+    pub ready: Option<(image::Handle, Crop)>,
+    original: Arc<Vec<u8>>,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
 /// Columns can't get narrower than this (pixels).
 const MIN_COLUMN: f32 = 36.0;
 
@@ -214,8 +239,11 @@ pub struct App {
     pub cover: Option<image::Handle>,
     pub covers_differ: bool,
     cover_token: u64,
-    /// The picture of a `CoverEdit::Set`.
-    pub new_cover: Option<image::Handle>,
+    /// The picture of a `CoverEdit::Set`, and what it was made of.
+    pub new_cover: Option<(image::Handle, Arc<Vec<u8>>)>,
+    pub enlarged: bool,
+    pub crop: Option<Cropping>,
+    crops: u64,
     pub renaming: Option<Renaming>,
     pub rename_offset: f32,
     pub online: Option<Online>,
@@ -241,6 +269,16 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     tokio::task::spawn_blocking(f).await.map_err(|e| format!("Something went wrong: {e}"))
 }
 
+/// Load the small pictures of a choice, the first of which is number `first`.
+fn load_thumbs(n: u64, c: usize, first: usize, pictures: &[Found]) -> Task<Message> {
+    Task::batch(pictures.iter().enumerate().map(|(i, f)| {
+        let url = f.thumb.clone();
+        Task::perform(blocking(move || online::thumbnail(&url)), move |r| {
+            Message::OnlineThumb(n, c, first + i, r.ok().flatten().map(image::Handle::from_bytes))
+        })
+    }))
+}
+
 impl App {
     pub fn new(settings: Settings) -> App {
         theme::set_dark(!settings.light);
@@ -261,6 +299,9 @@ impl App {
             covers_differ: false,
             cover_token: 0,
             new_cover: None,
+            enlarged: false,
+            crop: None,
+            crops: 0,
             renaming: None,
             rename_offset: 0.0,
             online: None,
@@ -296,7 +337,7 @@ impl App {
     fn reset(&mut self) {
         let settings = std::mem::take(&mut self.settings);
         let (covers, journals) = (self.covers.clone(), self.journals.clone());
-        *self = App { covers, journals, modifiers: self.modifiers, searches: self.searches, ..App::new(settings) };
+        *self = App { covers, journals, modifiers: self.modifiers, searches: self.searches, crops: self.crops, ..App::new(settings) };
     }
 
     fn writing(&self) -> bool {
@@ -482,6 +523,8 @@ impl App {
                     || !self.failed.is_empty()
                     || self.renaming.is_some()
                     || self.online.is_some()
+                    || self.crop.is_some()
+                    || self.enlarged
                     || self.folders_open;
                 return match c {
                     _ if dialog => Task::none(),
@@ -562,7 +605,7 @@ impl App {
                     async move {
                         let mut d = rfd::AsyncFileDialog::new()
                             .set_title("Choose a cover")
-                            .add_filter("Pictures", &["jpg", "jpeg", "png"]);
+                            .add_filter("Pictures", &["jpg", "jpeg", "png", "webp", "gif", "bmp"]);
                         if let Some(s) = start {
                             d = d.set_directory(s);
                         }
@@ -572,10 +615,11 @@ impl App {
                     |r| r.map_or(Message::Nothing, Message::CoverPicked),
                 );
             }
-            Message::CoverPicked(Ok((file, data))) => {
+            Message::CoverPicked(Ok(c)) => {
+                self.crop = None;
                 if !self.editor.selected.is_empty() {
-                    self.editor.cover_edit = Some(CoverEdit::Set(file));
-                    self.new_cover = Some(image::Handle::from_bytes(data));
+                    self.editor.cover_edit = Some(CoverEdit::Set(c.file));
+                    self.new_cover = Some((image::Handle::from_bytes(c.data), c.original));
                 }
             }
             Message::CoverPicked(Err(e)) => self.note = Some((e, true)),
@@ -631,7 +675,13 @@ impl App {
                 let Some(o) = self.online.as_mut().filter(|o| o.search == n) else { return Task::none() };
                 (o.error, o.more) = (problem, more);
                 // Names only: pictures come once the user says which one it is.
-                o.found = Some(online::choices(list));
+                let list = online::choices(list);
+                let sure = online::imdb(&o.title).is_some() && self.editor.mode == Mode::Video && !list.is_empty();
+                o.found = Some(list);
+                if sure {
+                    // Its IMDb number has already said which one.
+                    return self.update(Message::OnlineChoose(Some(0)));
+                }
             }
             Message::OnlineChoose(c) => {
                 let Some(o) = &mut self.online else { return Task::none() };
@@ -640,15 +690,23 @@ impl App {
                     return Task::none();
                 };
                 let n = o.search;
-                let load = choice.pictures.iter().enumerate().map(|(i, f)| {
-                    let url = f.thumb.clone();
-                    Task::perform(blocking(move || online::thumbnail(&url)), move |r| {
-                        Message::OnlineThumb(n, c, i, r.ok().flatten().map(image::Handle::from_bytes))
-                    })
-                });
-                let load = Task::batch(load.collect::<Vec<_>>());
+                let mut load = load_thumbs(n, c, 0, &choice.pictures);
+                if let Some(f) = choice.pictures.iter().find(|f| !f.more.is_empty()).cloned() {
+                    let more = blocking(move || online::more_pictures(&f));
+                    load = Task::batch([load, Task::perform(more, move |r| Message::OnlineOthers(n, c, r.unwrap_or_default()))]);
+                }
                 (o.thumbs, o.chosen, o.error) = (vec![None; choice.pictures.len()], Some(c), None);
                 return load;
+            }
+            Message::OnlineOthers(n, c, others) => {
+                let o = self.online.as_mut().filter(|o| o.search == n && o.chosen == Some(c));
+                let Some(o) = o else { return Task::none() };
+                let Some(choice) = o.found.as_mut().and_then(|l| l.get_mut(c)) else { return Task::none() };
+                choice.pictures.iter_mut().for_each(|f| f.more.clear());
+                let first = choice.pictures.len();
+                choice.pictures.extend(others);
+                o.thumbs.resize(choice.pictures.len(), None);
+                return load_thumbs(n, c, first, &choice.pictures[first..]);
             }
             Message::OnlineThumb(n, c, i, h) => {
                 let o = self.online.as_mut().filter(|o| o.search == n && o.chosen == Some(c));
@@ -703,6 +761,67 @@ impl App {
             Message::CloseOnline => self.online = None,
             Message::RemoveCover => self.editor.cover_edit = Some(CoverEdit::Remove),
             Message::RevertCover => self.editor.cover_edit = None,
+            Message::Enlarge(on) => self.enlarged = on && self.shown_cover().is_some(),
+            Message::OpenCrop => {
+                let new = self.new_cover.as_ref().filter(|_| matches!(self.editor.cover_edit, Some(CoverEdit::Set(_))));
+                let new = new.map(|(_, original)| original.clone());
+                let Some(path) = self.editor.targets().next().map(|e| e.path.clone()) else { return Task::none() };
+                self.crops += 1;
+                let n = self.crops;
+                self.enlarged = false;
+                self.crop = Some(Cropping { n, ready: None, original: Arc::default(), busy: false, error: None });
+                let load = move || {
+                    let original = new.or_else(|| edit::cover(&path).map(Arc::new)).ok_or("There is no cover to crop.")?;
+                    let p = edit::preview(&original)?;
+                    Ok((original, p))
+                };
+                return Task::perform(blocking(load), move |r| Message::CropReady(n, r.and_then(|r| r)));
+            }
+            Message::CropReady(n, result) => {
+                let mode = self.editor.mode;
+                let Some(c) = self.crop.as_mut().filter(|c| c.n == n) else { return Task::none() };
+                match result {
+                    Ok((original, p)) => {
+                        let (w, h) = p.size;
+                        c.original = original;
+                        c.ready = Some((image::Handle::from_rgba(p.shown.0, p.shown.1, p.rgba), Crop::new(w, h, Shape::first(mode, w, h))));
+                    }
+                    Err(e) => c.error = Some(e),
+                }
+            }
+            Message::CropShape(s) => {
+                if let Some((_, c)) = self.crop.as_mut().and_then(|c| c.ready.as_mut()) {
+                    c.set_shape(s);
+                }
+            }
+            Message::CropTo(area) => {
+                if let Some((_, c)) = self.crop.as_mut().and_then(|c| c.ready.as_mut()) {
+                    c.area = area;
+                }
+            }
+            Message::CropWhole => {
+                if let Some((_, c)) = self.crop.as_mut().and_then(|c| c.ready.as_mut()) {
+                    *c = Crop::new(c.width as u32, c.height as u32, Shape::Free);
+                }
+            }
+            Message::ApplyCrop => {
+                let covers = self.covers.clone();
+                let Some(c) = self.crop.as_mut().filter(|c| !c.busy) else { return Task::none() };
+                let Some((_, crop)) = c.ready else { return Task::none() };
+                c.busy = true;
+                let (n, original) = (c.n, c.original.clone());
+                return Task::perform(blocking(move || edit::stage_crop(original, &crop, &covers)), move |r| {
+                    Message::Cropped(n, r.and_then(|r| r))
+                });
+            }
+            Message::Cropped(n, result) => {
+                let Some(c) = self.crop.as_mut().filter(|c| c.n == n) else { return Task::none() };
+                match result {
+                    Ok(new) => return self.update(Message::CoverPicked(Ok(new))),
+                    Err(e) => (c.busy, c.error) = (false, Some(e)),
+                }
+            }
+            Message::CloseCrop => self.crop = None,
             Message::WholeAlbum(on) => self.editor.whole_album = on,
             Message::CoverLoaded(token, cover, differ) => {
                 if token == self.cover_token {
@@ -763,6 +882,8 @@ impl App {
                     return Task::none();
                 }
                 self.online = None;
+                self.crop = None;
+                self.enlarged = false;
                 self.renaming = None;
                 self.folders_open = false;
             }
@@ -774,7 +895,8 @@ impl App {
                 if self.editor.selected.is_empty() {
                     return Task::none();
                 }
-                return self.update(Message::CoverPicked(edit::stage_cover(&path, &self.covers)));
+                let covers = self.covers.clone();
+                return Task::perform(blocking(move || edit::stage_cover(&path, &covers)), |r| Message::CoverPicked(r.and_then(|r| r)));
             }
 
             // ── Saving ──
@@ -885,7 +1007,10 @@ impl App {
         let n = self.searches;
         (o.search, o.found, o.error, o.picking, o.chosen) = (n, None, None, None, None);
         let (title, by) = (o.title.trim().to_string(), o.by.clone());
-        if online::is_address(&title) {
+        let number = mode == Mode::Video && online::imdb(&title).is_some();
+        // (Also from the dialog for links: its pictures are shown to choose from.)
+        o.link &= !number;
+        if online::is_address(&title) && !number {
             return Task::perform(blocking(move || online::cover(online::linked(&title), &covers)), move |r| {
                 Message::OnlinePicked(n, r.and_then(|r| r))
             });
@@ -982,6 +1107,15 @@ impl App {
     /// The selected files one can listen to.
     pub fn listenable(&self) -> impl Iterator<Item = &Entry> {
         self.editor.targets().filter(|e| self.editor.mode != Mode::Video && e.error.is_none() && player::can_play(&e.path))
+    }
+
+    /// The cover the form shows: the new one, or that of the files.
+    pub fn shown_cover(&self) -> Option<&image::Handle> {
+        match self.editor.cover_edit {
+            Some(CoverEdit::Set(_)) => self.new_cover.as_ref().map(|c| &c.0),
+            Some(CoverEdit::Remove) => None,
+            None => self.cover.as_ref(),
+        }
     }
 
     /// The selection or its files changed: work out the form again.

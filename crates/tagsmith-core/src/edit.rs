@@ -2,9 +2,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use halo_tags::{Field, Value};
+use image::{codecs::jpeg::JpegEncoder, imageops::FilterType, DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 
+use crate::crop::Crop;
 use crate::folder::{ext, Progress};
 use crate::video::{self, SaveMode};
 use crate::{dates, rename};
@@ -260,19 +263,105 @@ fn keep_cover(path: &str, dir: &Path) -> Result<Value, String> {
     Ok(Value::Pictures(kept))
 }
 
-/// Read a picture the user picked and copy it into `dir`, so it is still there
-/// (and has the right extension, which decides its type in the tag) when saved.
-pub fn stage_cover(src: &Path, dir: &Path) -> Result<(PathBuf, Vec<u8>), String> {
+/// New covers fit in a square of this many pixels, as in Halo Music Player …
+const COVER_SIDE: u32 = 750;
+/// … and are smaller than this: a book may hold its cover hundreds of times.
+const COVER_BYTES: usize = 500 * 1024;
+
+/// A cover waiting to be saved.
+#[derive(Debug, Clone)]
+pub struct NewCover {
+    pub file: PathBuf,
+    /// What is in `file`.
+    pub data: Vec<u8>,
+    /// The picture it was made of, so that it can be cropped again.
+    pub original: Arc<Vec<u8>>,
+}
+
+/// A picture as it is meant to be seen, and whether it is a JPEG.
+fn open_picture(data: &[u8]) -> Result<(DynamicImage, bool), String> {
+    let bad = |_| "This isn't a picture that can be used. Try a JPEG or PNG.".to_string();
+    let reader = ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().map_err(|e| e.to_string())?;
+    let jpeg = reader.format() == Some(ImageFormat::Jpeg);
+    let mut decoder = reader.into_decoder().map_err(bad)?;
+    // Photos are often stored turned, with a note that a new JPEG won't have.
+    let turned = decoder.orientation().map_err(bad)?;
+    let mut img = DynamicImage::from_decoder(decoder).map_err(bad)?;
+    img.apply_orientation(turned);
+    Ok((img, jpeg))
+}
+
+/// A new cover by Halo Music Player's rules: a JPEG of at most `COVER_SIDE`
+/// pixels a side, in its own shape and under `COVER_BYTES`, at the best quality
+/// that fits. One that is so already stays as it is.
+pub fn fit(data: Vec<u8>) -> Result<Vec<u8>, String> {
+    let (img, jpeg) = open_picture(&data)?;
+    if jpeg && small(&img) && data.len() < COVER_BYTES {
+        return Ok(data);
+    }
+    to_cover(img)
+}
+
+fn small(img: &DynamicImage) -> bool {
+    img.width() <= COVER_SIDE && img.height() <= COVER_SIDE
+}
+
+fn to_cover(img: DynamicImage) -> Result<Vec<u8>, String> {
+    let img = if small(&img) { img } else { img.resize(COVER_SIDE, COVER_SIDE, FilterType::Lanczos3) };
+    let rgb = img.to_rgb8();
+    for quality in [92, 88, 84, 80, 75, 70, 60, 50, 40] {
+        let mut out = Vec::new();
+        rgb.write_with_encoder(JpegEncoder::new_with_quality(&mut out, quality)).map_err(|e| e.to_string())?;
+        if out.len() < COVER_BYTES {
+            return Ok(out);
+        }
+    }
+    Err("Couldn't get the cover under 500 KB.".into())
+}
+
+/// Read a picture the user picked, make it [`fit`] and keep it in `dir`, so it
+/// is still there when saved.
+pub fn stage_cover(src: &Path, dir: &Path) -> Result<NewCover, String> {
     stage_data(std::fs::read(src).map_err(|e| format!("Can't read the picture: {e}"))?, dir)
 }
 
 /// The same for a picture that isn't a file yet.
-pub fn stage_data(data: Vec<u8>, dir: &Path) -> Result<(PathBuf, Vec<u8>), String> {
-    if !(data.starts_with(b"\x89PNG") || data.starts_with(&[0xff, 0xd8, 0xff])) {
-        return Err("Covers must be JPEG or PNG pictures.".into());
-    }
+pub fn stage_data(original: Vec<u8>, dir: &Path) -> Result<NewCover, String> {
+    let data = fit(original.clone())?;
+    keep_new(data, Arc::new(original), dir)
+}
+
+/// The same for a part of a picture.
+pub fn stage_crop(original: Arc<Vec<u8>>, crop: &Crop, dir: &Path) -> Result<NewCover, String> {
+    let data = if crop.whole() {
+        fit(original.to_vec())?
+    } else {
+        let (x, y, w, h) = crop.pixels();
+        to_cover(open_picture(&original)?.0.crop_imm(x, y, w, h))?
+    };
+    keep_new(data, original, dir)
+}
+
+fn keep_new(data: Vec<u8>, original: Arc<Vec<u8>>, dir: &Path) -> Result<NewCover, String> {
     let file = store(&data, dir).map_err(|e| format!("Can't copy the picture: {e}"))?;
-    Ok((file, data))
+    Ok(NewCover { file, data, original })
+}
+
+/// A picture for cropping on screen, made smaller if it is large.
+#[derive(Debug, Clone)]
+pub struct Preview {
+    /// Of the picture itself.
+    pub size: (u32, u32),
+    pub shown: (u32, u32),
+    pub rgba: Vec<u8>,
+}
+
+pub fn preview(data: &[u8]) -> Result<Preview, String> {
+    const MOST: u32 = 1400;
+    let (img, _) = open_picture(data)?;
+    let size = (img.width(), img.height());
+    let img = if size.0.max(size.1) > MOST { img.resize(MOST, MOST, FilterType::Triangle) } else { img };
+    Ok(Preview { size, shown: (img.width(), img.height()), rgba: img.into_rgba8().into_raw() })
 }
 
 /// Save a picture in `dir`, named by content: an album's shared cover is
@@ -332,5 +421,53 @@ mod tests {
         assert!(!ok("a.m4a", Field::Track, &Value::Number(Some(70_000))));
         assert!(!ok("a.wav", Field::Narrator, &Value::List(vec!["N".into()])));
         assert!(ok("a.wav", Field::Narrator, &Value::List(vec![])));
+    }
+
+    #[test]
+    fn new_covers_follow_halos_rules() {
+        use crate::crop::Shape;
+        use image::RgbImage;
+        let noise = |w, h| {
+            DynamicImage::from(RgbImage::from_fn(w, h, |x, y| {
+                let n = (x.wrapping_mul(7919) ^ y.wrapping_mul(104_729)).wrapping_mul(2_654_435_761);
+                image::Rgb([n as u8, (n >> 8) as u8, (n >> 16) as u8])
+            }))
+        };
+        let file = |img: &DynamicImage, kind| {
+            let mut out = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut out, kind).unwrap();
+            out.into_inner()
+        };
+        let size = |b: &[u8]| {
+            let i = image::load_from_memory_with_format(b, ImageFormat::Jpeg).expect("a JPEG");
+            (i.width(), i.height())
+        };
+        let big = fit(file(&noise(1600, 800), ImageFormat::Png)).unwrap();
+        assert_eq!(size(&big), (750, 375));
+        assert!(big.len() < 512_000, "{}", big.len());
+        assert_eq!(fit(big.clone()).unwrap(), big, "already right: untouched");
+        // The worst case there is still fits.
+        assert!(fit(file(&noise(750, 750), ImageFormat::Png)).unwrap().len() < 512_000);
+        // Small ones aren't enlarged, only made JPEG.
+        for kind in [ImageFormat::Png, ImageFormat::WebP, ImageFormat::Bmp, ImageFormat::Gif] {
+            assert_eq!(size(&fit(file(&noise(60, 90).to_rgba8().into(), kind)).unwrap()), (60, 90), "{kind:?}");
+        }
+        // A photo stored turned (EXIF orientation 6) comes out upright.
+        let mut photo = file(&noise(1000, 800), ImageFormat::Jpeg);
+        let exif = b"\xff\xe1\x00\x22Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        photo.splice(2..2, exif.iter().copied());
+        assert_eq!(size(&fit(photo).unwrap()), (600, 750));
+        assert!(fit(b"<html>".to_vec()).is_err());
+
+        // Cropping starts from the picture as it was picked, again and again.
+        let dir = tempfile::tempdir().unwrap();
+        let c = stage_data(file(&noise(1000, 600), ImageFormat::Png), dir.path()).unwrap();
+        assert_eq!(size(&c.data), (750, 450));
+        assert_eq!(preview(&c.original).unwrap().size, (1000, 600));
+        let square = stage_crop(c.original.clone(), &Crop::new(1000, 600, Shape::Square), dir.path()).unwrap();
+        assert_eq!(size(&square.data), (600, 600));
+        assert_eq!(std::fs::read(&square.file).unwrap(), square.data);
+        let whole = stage_crop(square.original, &Crop::new(1000, 600, Shape::Free), dir.path()).unwrap();
+        assert_eq!(whole.data, c.data);
     }
 }

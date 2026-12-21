@@ -7,6 +7,7 @@ use iced::widget::{
     scrollable, space, stack, text, text_editor, text_input, tooltip, Column, Row, slider,
 };
 use iced::{Alignment, ContentFit, Element, Length, Padding};
+use tagsmith_core::crop::Shape;
 use tagsmith_core::editor::{count, CoverEdit, MAX_ROWS};
 use tagsmith_core::folder::{Entry, FieldOrder};
 use tagsmith_core::mode::{Mode, Shared};
@@ -15,7 +16,8 @@ use tagsmith_core::rename::Renaming;
 use tagsmith_core::video::{size, TrackKind};
 use tagsmith_core::{names, Field, Kind};
 
-use crate::app::{folder_name, App, Message, Online};
+use crate::app::{folder_name, App, Cropping, Message, Online};
+use crate::crop;
 use crate::form::{columns, filters, FieldChoice};
 use crate::icons::{icon, Icon};
 use crate::theme::{self, BODY, SMALL, TITLE};
@@ -48,6 +50,10 @@ pub fn view(app: &App) -> El<'_> {
         layers = layers.push(rename_dialog(app, r));
     } else if let Some(o) = &app.online {
         layers = layers.push(online_dialog(app, o));
+    } else if let Some(c) = &app.crop {
+        layers = layers.push(crop_dialog(app, c));
+    } else if let Some(c) = app.shown_cover().filter(|_| app.enlarged) {
+        layers = layers.push(enlarged(c));
     } else if app.folders_open {
         layers = layers.push(folders_dialog(app));
     }
@@ -692,44 +698,113 @@ fn small_icon<'a>(i: Icon, tip: &'a str, msg: Message) -> El<'a> {
 }
 
 fn cover(app: &App) -> El<'_> {
-    const SIZE: f32 = 116.0;
+    /// The picture is as wide as the form; tall ones end here.
+    const HEIGHT: f32 = 270.0;
     let k = theme::t();
-    let (handle, state) = match &app.editor.cover_edit {
-        Some(CoverEdit::Set(_)) => (app.new_cover.as_ref(), "New cover"),
-        Some(CoverEdit::Remove) => (None, "Will be removed"),
-        None if app.covers_differ => (app.cover.as_ref(), "Covers differ"),
-        None if app.cover.is_none() => (None, "No cover"),
-        None => (app.cover.as_ref(), ""),
+    let shown = app.shown_cover();
+    let state = match &app.editor.cover_edit {
+        Some(CoverEdit::Set(_)) => "New cover",
+        Some(CoverEdit::Remove) => "Will be removed",
+        None if app.covers_differ => "Covers differ",
+        None if app.cover.is_none() => "No cover",
+        None => "",
     };
-    let art: El = match handle {
-        Some(h) => image(h.clone()).width(SIZE).height(SIZE).content_fit(ContentFit::Contain).into(),
-        None => icon(Icon::ImageOff, 24.0).color(k.muted_fg).into(),
-    };
-    let art = container(center(art)).width(SIZE).height(SIZE).style(theme::muted_box(0.6, theme::R_MD));
-    let mut tools = column![
-        label_button(Some(Icon::Search), "Find online…").style(theme::btn_outline).on_press(Message::OpenOnline),
-        label_button(Some(Icon::Link), "From a link…").style(theme::btn_outline).on_press(Message::OpenLink),
-        label_button(Some(Icon::FolderOpen), "From a file…").style(theme::btn_outline).on_press(Message::PickCover),
-    ]
-    .spacing(6);
-    if app.editor.cover_edit.is_some() {
-        tools = tools.push(label_button(Some(Icon::RotateCcw), "Keep old").style(theme::btn_ghost).on_press(Message::RevertCover));
-        if app.editor.mode != Mode::Video {
-            tools = tools.push(
-                checkbox(app.editor.whole_album)
-                    .label(if app.editor.mode == Mode::Books { "Whole book" } else { "Whole album" })
-                    .on_toggle(Message::WholeAlbum)
-                    .size(16)
-                    .text_size(SMALL),
-            );
+    let art: El = match shown {
+        Some(h) => {
+            let art = center(image(h.clone()).width(Length::Fill).height(HEIGHT).content_fit(ContentFit::Contain));
+            let art = container(art).height(HEIGHT).style(theme::muted_box(0.6, theme::R_MD));
+            let art = mouse_area(art).on_double_click(Message::Enlarge(true)).interaction(iced::mouse::Interaction::Pointer);
+            tip(art, "Double-click to enlarge", tooltip::Position::Left)
         }
+        None => container(center(icon(Icon::ImageOff, 24.0).color(k.muted_fg)))
+            .height(110)
+            .style(theme::muted_box(0.6, theme::R_MD))
+            .into(),
+    };
+    let mut tools = row![
+        icon_button(Icon::Search, "Find online", Message::OpenOnline),
+        icon_button(Icon::Link, "From a link", Message::OpenLink),
+        icon_button(Icon::FolderOpen, "From a file", Message::PickCover),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
+    // (Different covers have no one picture to crop.)
+    if shown.is_some() && (app.editor.cover_edit.is_some() || !app.covers_differ) {
+        tools = tools.push(icon_button(Icon::Crop, "Crop", Message::OpenCrop));
+    }
+    if app.editor.cover_edit.is_some() {
+        tools = tools.push(icon_button(Icon::RotateCcw, "Keep the old cover", Message::RevertCover));
     } else if app.cover.is_some() || app.covers_differ {
-        tools = tools.push(label_button(Some(Icon::Trash2), "Remove").style(theme::btn_ghost).on_press(Message::RemoveCover));
+        tools = tools.push(icon_button(Icon::Trash2, "Remove", Message::RemoveCover));
     }
-    if !state.is_empty() {
-        tools = tools.push(muted(state));
+    tools = tools.push(space().width(Length::Fill)).push(muted(state));
+    let mut col = column![art, tools].spacing(6);
+    if app.editor.cover_edit.is_some() && app.editor.mode != Mode::Video {
+        col = col.push(
+            checkbox(app.editor.whole_album)
+                .label(if app.editor.mode == Mode::Books { "Whole book" } else { "Whole album" })
+                .on_toggle(Message::WholeAlbum)
+                .size(16)
+                .text_size(SMALL),
+        );
     }
-    row![art, tools].spacing(12).into()
+    col.into()
+}
+
+/// The cover as large as the window allows; a click closes it.
+fn enlarged(cover: &image::Handle) -> El<'_> {
+    let art = image(cover.clone()).width(Length::Fill).height(Length::Fill).content_fit(ContentFit::Contain);
+    let close = icon_button(Icon::X, "Close", Message::Enlarge(false));
+    let close = container(container(close).style(theme::dialog)).width(Length::Fill).align_x(Alignment::End).padding(12);
+    opaque(stack![
+        mouse_area(container(art).padding(32).style(theme::backdrop(0.8)))
+            .on_press(Message::Enlarge(false))
+            .interaction(iced::mouse::Interaction::Pointer),
+        close,
+    ])
+}
+
+fn crop_dialog<'a>(app: &'a App, c: &'a Cropping) -> El<'a> {
+    let shapes = Row::with_children(Shape::of(app.editor.mode).iter().map(|s| {
+        let on = c.ready.as_ref().is_some_and(|(_, c)| c.shape == *s);
+        label_button(None, s.label()).style(theme::btn_segment(on)).on_press(Message::CropShape(*s)).into()
+    }));
+    let area = match &c.ready {
+        Some((picture, crop)) => center(crop::view(picture, crop)),
+        None => center(muted(if c.error.is_some() { "" } else { "Loading…" })),
+    };
+    let state = match (&c.error, &c.ready) {
+        (Some(e), _) => text(e.as_str()).size(SMALL).color(theme::t().destructive),
+        (_, Some((_, c))) => {
+            let (_, _, w, h) = c.pixels();
+            muted(format!("{w} × {h} pixels"))
+        }
+        _ => muted(""),
+    };
+    let ready = c.ready.is_some() && !c.busy;
+    wide_dialog(
+        crop::MOST.width + 36.0,
+        "Crop the cover",
+        column![
+            row![
+                shapes.spacing(4),
+                container(muted("Drag the box, its sides or corners.")).width(Length::Fill).align_x(Alignment::End),
+            ]
+            .align_y(Alignment::Center),
+            area.height(crop::MOST.height),
+        ]
+        .spacing(12)
+        .into(),
+        row![
+            container(state).width(Length::Fill),
+            label_button(None, "Whole picture").style(theme::btn_outline).on_press_maybe(ready.then_some(Message::CropWhole)),
+            label_button(None, "Cancel").style(theme::btn_ghost).on_press(Message::CloseCrop),
+            label_button(Some(Icon::Crop), if c.busy { "Cropping…" } else { "Crop" })
+                .style(theme::btn_primary)
+                .on_press_maybe(ready.then_some(Message::ApplyCrop)),
+        ]
+        .align_y(Alignment::Center),
+    )
 }
 
 /// Names of the audio and subtitle tracks.
@@ -995,17 +1070,19 @@ fn online_dialog<'a>(app: &'a App, o: &'a Online) -> El<'a> {
         None => center(muted("Searching…")).into(),
         Some(l) if l.is_empty() => center(muted(match o.error.is_some() {
             true => "",
+            false if app.editor.mode == Mode::Video => "Nothing found. Try a shorter name, or its IMDb ID (tt and a number).",
             false => "Nothing found. Try a shorter name.",
         }))
         .into(),
         Some(l) => match o.chosen.and_then(|c| l.get(c)) {
             None => choice_list(l),
-            Some(c) => choice_pictures(o, c),
+            Some(c) => choice_pictures(app, o, c),
         },
     };
     let state = match &o.error {
         Some(e) => text(e.as_str()).size(SMALL).color(k.destructive),
         None if o.chosen.is_some() => muted("Click a picture to use it. It is saved when you press Save."),
+        None if app.editor.mode == Mode::Video => muted("Click the right one. Not there? Type its IMDb ID (tt…) as the name."),
         None => muted("Click the right one. Only then are its pictures loaded."),
     };
     let mut body = column![search].spacing(12);
@@ -1013,7 +1090,7 @@ fn online_dialog<'a>(app: &'a App, o: &'a Online) -> El<'a> {
         let have = !app.settings.tmdb_key.is_empty();
         let key: El = if have {
             row![
-                container(muted("Your TMDB key is used. An IMDb number (tt…) works as the name too. This product uses the TMDB API but is not endorsed or certified by TMDB.")).width(Length::Fill),
+                container(muted("Your TMDB key is used. This product uses the TMDB API but is not endorsed or certified by TMDB.")).width(Length::Fill),
                 label_button(None, "Remove key").style(theme::btn_ghost).on_press(Message::SaveKey(String::new())),
             ]
             .align_y(Alignment::Center)
@@ -1073,21 +1150,22 @@ fn choice_list(list: &[Choice]) -> El<'_> {
     scrollable(col).direction(vscroll()).style(theme::scroll).width(Length::Fill).height(Length::Fill).into()
 }
 
-fn choice_pictures<'a>(o: &'a Online, c: &'a Choice) -> El<'a> {
-    const COLUMNS: usize = 4;
-    const PICTURE: f32 = 230.0;
+fn choice_pictures<'a>(app: &'a App, o: &'a Online, c: &'a Choice) -> El<'a> {
+    /// Columns, and the height of a picture.
+    const TALL: (usize, f32) = (4, 230.0);
+    const WIDE: (usize, f32) = (3, 142.0);
     let k = theme::t();
     let head = row![
         icon_button(Icon::ArrowLeft, "Back to the list", Message::OnlineChoose(None)),
         line(c.title.as_str(), BODY).font(theme::SEMIBOLD),
         container(line(format!("{}   {}", c.by, c.info), SMALL).color(k.muted_fg)).clip(true).width(Length::Fill),
     ];
-    let cell = |i: usize| -> El<'a> {
-        let Some(thumb) = o.thumbs.get(i) else { return space().width(Length::Fill).into() };
+    let cell = |i: Option<&usize>, height: f32| -> El<'a> {
+        let Some((i, thumb)) = i.and_then(|i| Some((*i, o.thumbs.get(*i)?))) else { return space().width(Length::Fill).into() };
         let art: El = match thumb {
-            Some(Some(h)) => image(h.clone()).width(Length::Fill).height(PICTURE).content_fit(ContentFit::Contain).into(),
-            Some(None) => center(muted("No picture")).height(PICTURE).into(),
-            None => center(muted("Loading…")).height(PICTURE).into(),
+            Some(Some(h)) => image(h.clone()).width(Length::Fill).height(height).content_fit(ContentFit::Contain).into(),
+            Some(None) => center(muted("No picture")).height(height).into(),
+            None => center(muted("Loading…")).height(height).into(),
         };
         let mut art = stack![container(art).width(Length::Fill).style(theme::muted_box(0.6, theme::R_SM))];
         if o.picking == Some(i) {
@@ -1097,9 +1175,20 @@ fn choice_pictures<'a>(o: &'a Online, c: &'a Choice) -> El<'a> {
         let b = button(art).padding(5).width(Length::Fill).style(theme::btn_row(o.picking == Some(i)));
         b.on_press_maybe(ready.then_some(Message::OnlinePick(i))).into()
     };
-    let rows = (0..o.thumbs.len().div_ceil(COLUMNS))
-        .map(|r| Row::with_children((0..COLUMNS).map(|c| cell(r * COLUMNS + c))).spacing(8).into());
-    let grid = Column::with_children(rows).spacing(8).padding(Padding::ZERO.right(SCROLL_PAD));
+    let video = app.editor.mode == Mode::Video;
+    let mut grid = Column::new().spacing(8).padding(Padding::ZERO.right(SCROLL_PAD));
+    for (wide, label, (columns, height)) in [(false, "Vertical", TALL), (true, "Horizontal", WIDE)] {
+        let these: Vec<usize> = c.pictures.iter().enumerate().filter(|(_, f)| f.wide == wide).map(|(i, _)| i).collect();
+        if video && !these.is_empty() {
+            grid = grid.push(muted(label));
+        }
+        for r in 0..these.len().div_ceil(columns) {
+            grid = grid.push(Row::with_children((0..columns).map(|n| cell(these.get(r * columns + n), height))).spacing(8));
+        }
+    }
+    if video && c.source == "Wikipedia" && app.settings.tmdb_key.is_empty() {
+        grid = grid.push(muted("Horizontal pictures of films come from TMDB, with your own free key (above)."));
+    }
     let grid = scrollable(grid).direction(vscroll()).style(theme::scroll).width(Length::Fill).height(Length::Fill);
     column![head.spacing(8).align_y(Alignment::Center), grid].spacing(8).into()
 }

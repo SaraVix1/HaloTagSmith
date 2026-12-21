@@ -18,6 +18,9 @@ Add a line under the top heading (the version `dev` carries) with every change a
 - See and change the file name in the editor, or copy it from the title. Subtitle files beside a video are renamed with it.
 - **Rename files…** names all files of an audiobook by one pattern with their number, and sets the chapter titles and numbers to match.
 - Find covers and posters online: choose the right film, album or book from a list with year and language, then its picture. Or paste the link of a picture or of a page that shows one.
+- New covers and posters follow Halo Music Player's rules, wherever they come from: a JPEG of at most 750 × 750 pixels and under 500 KB, at the best quality that fits. WebP, GIF and BMP pictures can be used too.
+- The cover is shown large in the editor; double-click it to see it as large as the window. Crop the old or the new cover at any time: 1:1 or free for music and audiobooks, vertical (2:3), horizontal (16:9) or free for videos.
+- The online search for videos shows vertical and horizontal pictures, and finds a film or series by its IMDb ID or link.
 - A poster attached to an MKV under any name is shown, kept and replaced as its cover.
 - Undo any save, see changes made outside Tagsmith by themselves, and pick a light or dark theme.
 

@@ -9,6 +9,7 @@ use tagsmith_core::edit::{self, Change, Saving};
 use tagsmith_core::editor::Written;
 use tagsmith_core::folder::{scan, FieldOrder, Progress};
 use tagsmith_core::mode::{Mode, Shared};
+use tagsmith_core::online::{Answer, Found};
 use tagsmith_core::settings::Settings;
 use tagsmith_core::{Field, Value};
 
@@ -270,11 +271,17 @@ fn an_undo_that_fails_can_be_tried_again() {
     assert_eq!(r.app.failed.len(), 1);
 }
 
+fn png(w: u32, h: u32) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    ::image::RgbImage::new(w, h).write_to(&mut out, ::image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
 #[test]
 fn saves_exactly_what_the_form_shows() {
     let mut r = Run::new();
     let picture = r.path("cover.jpg"); // really a PNG: the content decides
-    std::fs::write(&picture, b"\x89PNG\r\n\x1a\nart").unwrap();
+    std::fs::write(&picture, png(8, 8)).unwrap();
     r.select(&["a.wav", "b.wav"]);
     r.send(Message::Edit(Field::Artists, "Singer A; Singer B".into()));
     r.send(Message::EditRow(r.path("b.wav"), Field::Title, "Second".into()));
@@ -376,13 +383,12 @@ fn renaming_a_book_sets_names_titles_and_numbers() {
 
 #[test]
 fn a_cover_found_online_becomes_a_normal_cover_edit() {
-    use tagsmith_core::online::{Answer, Found};
     let mut r = Run::new();
     r.select(&["a.wav"]);
     r.send(Message::OpenOnline);
     let o = r.app.online.clone().unwrap();
     assert_eq!((o.title.as_str(), o.by.as_str()), ("Hits", ""));
-    let f = Found { title: "Hits".into(), by: "X".into(), info: String::new(), language: String::new(), source: "Apple", thumb: "t".into(), full: "f".into() };
+    let f = Found { title: "Hits".into(), by: "X".into(), source: "Apple", thumb: "t".into(), full: "f".into(), ..Default::default() };
     r.send(Message::OnlineFound(1, Answer { found: vec![f.clone()], ..Default::default() }));
     // Shortcuts don't reach the files behind the dialog.
     r.send(Message::Shortcut('a'));
@@ -403,7 +409,7 @@ fn a_cover_found_online_becomes_a_normal_cover_edit() {
     r.send(Message::OnlineFound(2, Answer { problem: Some("busy".into()), ..Default::default() }));
     assert!(r.app.online.as_ref().unwrap().error.is_some());
 
-    let cover = edit::stage_data(b"\x89PNG\r\n\x1a\nart".to_vec(), &r.path("staged")).unwrap();
+    let cover = edit::stage_data(png(8, 8), &r.path("staged")).unwrap();
     r.send(Message::OnlinePicked(1, Ok(cover.clone())));
     assert!(!r.app.editor.dirty(), "from an earlier search");
     r.send(Message::OnlinePicked(2, Ok(cover.clone())));
@@ -541,4 +547,60 @@ fn escape_closes_the_question_and_keeps_the_edits() {
     assert!(r.app.asking.is_some());
     r.send(Message::Escape);
     assert!(r.app.asking.is_none() && r.app.editor.dirty() && r.app.editor.query.is_empty());
+}
+
+#[test]
+fn covers_can_be_enlarged_and_cropped_again() {
+    let mut r = Run::new();
+    r.select(&["a.wav"]);
+    r.send(Message::Enlarge(true));
+    assert!(!r.app.enlarged, "nothing to show");
+    let picked = edit::stage_data(png(1000, 600), &r.path("staged")).unwrap();
+    r.send(Message::CoverPicked(Ok(picked.clone())));
+    r.send(Message::Enlarge(true));
+    assert!(r.app.enlarged);
+    r.send(Message::Escape);
+    assert!(!r.app.enlarged);
+
+    let open = |r: &mut Run, n: u64| {
+        r.send(Message::OpenCrop);
+        let original = r.app.new_cover.as_ref().unwrap().1.clone();
+        let p = edit::preview(&original).unwrap();
+        r.send(Message::CropReady(n, Ok((original, p))));
+        r.app.crop.as_ref().unwrap().ready.as_ref().unwrap().1
+    };
+    let crop = open(&mut r, 1);
+    assert_eq!(crop.pixels(), (200, 0, 600, 600), "music starts 1:1");
+    r.send(Message::ApplyCrop);
+    let square = edit::stage_crop(picked.original.clone(), &crop, &r.path("staged")).unwrap();
+    r.send(Message::Cropped(9, Ok(square.clone())));
+    assert!(r.app.crop.is_some(), "from another dialog");
+    r.send(Message::Cropped(1, Ok(square.clone())));
+    assert!(r.app.crop.is_none());
+    // Again, from the whole picture and not from what was left of it.
+    assert_eq!((open(&mut r, 2).width, open(&mut r, 3).height), (1000.0, 600.0));
+    r.send(Message::CropShape(tagsmith_core::crop::Shape::Free));
+    r.send(Message::Escape);
+    assert!(r.app.crop.is_none() && r.app.editor.dirty(), "the new cover stays");
+    let changes = r.app.editor.changes().unwrap();
+    r.write(Message::Save, changes);
+    assert_eq!(edit::cover(&r.path("a.wav")).unwrap(), square.data);
+}
+
+#[test]
+fn an_imdb_number_opens_its_pictures() {
+    let mut r = Run::new();
+    r.app.editor.mode = Mode::Video;
+    let mut o = crate::app::Online::default();
+    (o.title, o.link) = ("tt0903747".into(), true);
+    r.app.online = Some(o);
+    r.send(Message::OnlineSearch);
+    assert!(!r.app.online.as_ref().unwrap().link, "the pictures are shown to choose from");
+    let f = |full: &str, wide| Found { title: "Show".into(), source: "TVmaze", full: full.into(), more: "m".into(), wide, ..Default::default() };
+    let n = r.app.searches;
+    r.send(Message::OnlineFound(n, Answer { found: vec![f("1", false)], ..Default::default() }));
+    assert_eq!(r.app.online.as_ref().unwrap().chosen, Some(0));
+    r.send(Message::OnlineOthers(n, 0, vec![f("2", false), f("3", true)]));
+    let o = r.app.online.as_ref().unwrap();
+    assert_eq!((o.thumbs.len(), o.found.as_ref().unwrap()[0].pictures.len()), (3, 3));
 }

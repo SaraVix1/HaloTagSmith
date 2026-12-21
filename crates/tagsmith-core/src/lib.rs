@@ -9,12 +9,13 @@
 //!   what Save writes, undo. Start here.
 //! - [`folder`], [`edit`], [`rename`], [`watch`]: the files on disk.
 //! - [`video`]: tags of video files.
-//! - [`online`]: covers and posters.
+//! - [`online`]: covers and posters; [`crop`]: the part of one to keep.
 //! - [`mode`], [`names`], [`settings`]: shared pieces.
 //!
 //! The files are the only store: every change is written into their tags and
 //! read back from them.
 
+pub mod crop;
 mod dates;
 pub mod edit;
 pub mod editor;

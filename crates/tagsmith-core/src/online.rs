@@ -3,17 +3,18 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
+use crate::edit::NewCover;
 use crate::folder::Entry;
 use crate::mode::Mode;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Found {
     pub title: String,
     /// Artist, author, or what kind of film it is.
@@ -25,6 +26,10 @@ pub struct Found {
     pub source: &'static str,
     pub thumb: String,
     pub full: String,
+    /// Horizontal, like a scene; posters are vertical.
+    pub wide: bool,
+    /// Where [`more_pictures`] finds others of the same.
+    pub more: String,
 }
 
 /// One film, album or book, to be confirmed by the user before any of its
@@ -241,6 +246,28 @@ pub fn is_address(s: &str) -> bool {
     (s.starts_with("https://") || s.starts_with("http://")) && !s.contains(char::is_whitespace)
 }
 
+/// The IMDb number of a film or series: typed alone, or in a link to its page.
+pub fn imdb(s: &str) -> Option<String> {
+    let s = s.trim();
+    let word = match is_address(s) {
+        true if s.contains("imdb.com/") => s.split(['/', '?', '#']).find(|p| p.starts_with("tt"))?,
+        true => return None,
+        false => s,
+    };
+    let digits = word.strip_prefix("tt").or_else(|| word.strip_prefix("TT"))?;
+    ((7..=10).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())).then(|| format!("tt{digits}"))
+}
+
+/// The sources that know the IMDb number asked for.
+fn imdb_sources(a: &Ask) -> Vec<Source> {
+    let mut l: Vec<Source> = Vec::new();
+    if !a.key.is_empty() {
+        l.push(("TMDB", tmdb));
+    }
+    l.extend([("TVmaze", tvmaze_imdb as fn(&Ask) -> _), ("Wikipedia", wikipedia_imdb)]);
+    l
+}
+
 /// Ask one source after the other until one has a good answer. One that fails
 /// doesn't stop the search. Answers are remembered while the app runs.
 pub fn search(a: &Ask) -> Answer {
@@ -249,11 +276,16 @@ pub fn search(a: &Ask) -> Answer {
     if a.title.is_empty() {
         return Answer::default();
     }
+    // The number says which one it is, so nothing else counts.
+    let (a, by_number) = match imdb(&a.title).filter(|_| a.mode == Mode::Video) {
+        Some(id) => (Ask { title: id, by: String::new(), language: Language::Any, ..a }, true),
+        None => (a, false),
+    };
     let lock = || KNOWN.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(known) = lock().get_or_insert_default().get(&a) {
         return known.clone();
     }
-    let answer = search_in(&sources(&a), &a);
+    let answer = search_in(&if by_number { imdb_sources(&a) } else { sources(&a) }, &a);
     if answer.problem.is_none() {
         lock().get_or_insert_default().insert(a, answer.clone());
     }
@@ -261,6 +293,7 @@ pub fn search(a: &Ask) -> Answer {
 }
 
 fn search_in(sources: &[Source], a: &Ask) -> Answer {
+    let number = a.mode == Mode::Video && imdb(&a.title).is_some();
     let (mut found, mut failed, mut asked) = (Vec::new(), Vec::new(), 0);
     for (name, source) in sources {
         asked += 1;
@@ -277,19 +310,19 @@ fn search_in(sources: &[Source], a: &Ask) -> Answer {
             })),
             Err(e) => failed.push(format!("{name}: {e}")),
         }
-        if !a.all && enough(&found, &a.title) {
+        if number && !found.is_empty() || !a.all && enough(&found, &a.title) {
             break;
         }
     }
     // Once the name itself is there, others only confuse ("Look in more
     // places" shows them).
     let before = found.len();
-    if !a.all && enough(&found, &a.title) {
+    if !number && !a.all && enough(&found, &a.title) {
         let want = plain(&a.title.to_lowercase());
         found.retain(|f| plain(&f.title.to_lowercase()).contains(&want));
     }
     Answer {
-        more: asked < sources.len() || found.len() < before,
+        more: !number && (asked < sources.len() || found.len() < before),
         found: ranked(found, &a.title),
         problem: (!failed.is_empty()).then(|| failed.join("; ")),
     }
@@ -319,7 +352,7 @@ fn ranked(mut found: Vec<Found>, title: &str) -> Vec<Found> {
         let hits = want.intersection(&have).count();
         (bare(&f.title) != plain(&title.to_lowercase()), std::cmp::Reverse(hits), have.len() - hits)
     });
-    found.truncate(20);
+    found.truncate(40);
     found
 }
 
@@ -377,8 +410,8 @@ pub fn linked(url: &str) -> Result<Vec<u8>, String> {
 }
 
 /// A downloaded picture made ready to be a file's cover, stored in `covers`.
-pub fn cover(picture: Result<Vec<u8>, String>, covers: &Path) -> Result<(PathBuf, Vec<u8>), String> {
-    crate::edit::stage_data(fit(picture?)?, covers)
+pub fn cover(picture: Result<Vec<u8>, String>, covers: &Path) -> Result<NewCover, String> {
+    crate::edit::stage_data(picture?, covers)
 }
 
 /// What a page names as its picture.
@@ -410,6 +443,23 @@ fn page_picture(page: &str, url: &str) -> Option<String> {
     is_address(&full).then_some(full)
 }
 
+/// More pictures of a film or series the user has chosen, from its
+/// [`Found::more`]: a few posters and a few horizontal ones.
+pub fn more_pictures(of: &Found) -> Vec<Found> {
+    const EACH: usize = 4;
+    let Ok(j) = json(&of.more, &[]) else { return Vec::new() };
+    let list = j.as_array().cloned().unwrap_or_default();
+    let of_kind = |kind: &str, wide: bool| {
+        let one = |i: &Json| {
+            let at = |size: &str| i["resolutions"][size]["url"].as_str().map(String::from);
+            let full = at("original")?;
+            Some(Found { thumb: at("medium").unwrap_or_else(|| full.clone()), full, wide, more: String::new(), ..of.clone() })
+        };
+        list.iter().filter(|i| i["type"] == kind).filter_map(one).filter(|f| f.full != of.full).take(EACH).collect::<Vec<_>>()
+    };
+    [of_kind("poster", false), of_kind("background", true)].concat()
+}
+
 /// Download a picture; the last ones are remembered while the app runs.
 pub fn picture(url: &str) -> Result<Vec<u8>, String> {
     const MOST: u64 = 20 << 20;
@@ -432,32 +482,6 @@ pub fn picture(url: &str) -> Result<Vec<u8>, String> {
         known.push((url.to_string(), b.clone()));
     }
     Ok(b)
-}
-
-/// The picture as it goes into files: JPEG or PNG, at most 1000 pixels and
-/// 500 KB (Halo's limit), since a book may hold it hundreds of times.
-pub fn fit(data: Vec<u8>) -> Result<Vec<u8>, String> {
-    use image::codecs::jpeg::JpegEncoder;
-    const SIDE: u32 = 1000;
-    const BYTES: usize = 500 * 1000;
-    let kind = image::guess_format(&data).ok();
-    let img = image::load_from_memory(&data).map_err(|_| "This isn't a picture.")?;
-    let good = matches!(kind, Some(image::ImageFormat::Jpeg | image::ImageFormat::Png));
-    let small = img.width() <= SIDE && img.height() <= SIDE;
-    if good && small && data.len() <= BYTES {
-        return Ok(data);
-    }
-    let img = if small { img } else { img.resize(SIDE, SIDE, image::imageops::FilterType::Lanczos3) };
-    let rgb = img.to_rgb8();
-    let mut out = Vec::new();
-    for quality in [90, 82, 74, 64, 50, 35] {
-        out.clear();
-        rgb.write_with_encoder(JpegEncoder::new_with_quality(&mut out, quality)).map_err(|e| e.to_string())?;
-        if out.len() <= BYTES {
-            break;
-        }
-    }
-    Ok(out)
 }
 
 // ── Sources ───────────────────────────────────────────────────────────────────
@@ -489,7 +513,8 @@ fn apple(country: &str, entity: &str, term: &str) -> Result<Vec<Found>, String> 
                 .unwrap_or_else(|| Language::name(r["primaryGenreName"].as_str().unwrap_or(""))),
             source: "Apple",
             thumb: art.replace("100x100bb", "300x300bb"),
-            full: art.replace("100x100bb", "1000x1000bb"),
+            full: art.replace("100x100bb", "750x750bb"),
+            ..Default::default()
         })
     });
     Ok(found.collect())
@@ -544,6 +569,7 @@ fn musicbrainz(a: &Ask) -> Result<Vec<Found>, String> {
             source: "MusicBrainz",
             thumb: format!("{art}-250"),
             full: format!("{art}-1200"),
+            ..Default::default()
         })
     });
     Ok(found.collect())
@@ -567,6 +593,7 @@ fn open_library(a: &Ask) -> Result<Vec<Found>, String> {
             source: "Open Library",
             thumb: format!("https://covers.openlibrary.org/b/id/{id}-M.jpg"),
             full: format!("https://covers.openlibrary.org/b/id/{id}-L.jpg"),
+            ..Default::default()
         })
     });
     Ok(found.collect())
@@ -574,13 +601,26 @@ fn open_library(a: &Ask) -> Result<Vec<Found>, String> {
 
 fn wikipedia(a: &Ask) -> Result<Vec<Found>, String> {
     let q = plain(&format!("{} {} {} film", a.title, a.by, a.language.codes().0));
+    Ok(wikipedia_found(&wikipedia_pages(&[("generator", "search"), ("gsrlimit", "10"), ("gsrsearch", &q)])?, false))
+}
+
+/// The article Wikidata has for this IMDb number.
+fn wikipedia_imdb(a: &Ask) -> Result<Vec<Found>, String> {
+    const WIKIDATA: &str = "https://www.wikidata.org/w/api.php";
+    let which = format!("haswbstatement:P345={}", a.title);
+    let j = json(WIKIDATA, &[("action", "query"), ("format", "json"), ("list", "search"), ("srlimit", "1"), ("srsearch", &which)])?;
+    let Some(id) = j["query"]["search"][0]["title"].as_str() else { return Ok(Vec::new()) };
+    let query = [("action", "wbgetentities"), ("format", "json"), ("props", "sitelinks"), ("sitefilter", "enwiki"), ("ids", id)];
+    let j = json(WIKIDATA, &query)?;
+    let Some(title) = j["entities"][id]["sitelinks"]["enwiki"]["title"].as_str() else { return Ok(Vec::new()) };
+    Ok(wikipedia_found(&wikipedia_pages(&[("titles", title)])?, true))
+}
+
+fn wikipedia_pages(which: &[(&str, &str)]) -> Result<Json, String> {
     let query = [
         ("action", "query"),
         ("format", "json"),
         ("formatversion", "2"),
-        ("generator", "search"),
-        ("gsrlimit", "10"),
-        ("gsrsearch", &q),
         ("prop", "pageimages|description|extracts"),
         ("piprop", "thumbnail|original"),
         ("pilicense", "any"),
@@ -592,10 +632,11 @@ fn wikipedia(a: &Ask) -> Result<Vec<Found>, String> {
         ("exchars", "300"),
         ("exlimit", "10"),
     ];
-    Ok(wikipedia_found(&json("https://en.wikipedia.org/w/api.php", &query)?))
+    json("https://en.wikipedia.org/w/api.php", &[which, &query].concat())
 }
 
-fn wikipedia_found(j: &Json) -> Vec<Found> {
+/// `sure`: these are films or series, not whatever a search found.
+fn wikipedia_found(j: &Json, sure: bool) -> Vec<Found> {
     let mut pages = j["query"]["pages"].as_array().cloned().unwrap_or_default();
     pages.sort_by_key(|p| p["index"].as_i64());
     let found = pages.iter().filter_map(|p| {
@@ -605,7 +646,7 @@ fn wikipedia_found(j: &Json) -> Vec<Found> {
         let person = ["actor", "actress", "director", "producer", "born", "soundtrack", "album", "score", "episode", "franchise"].iter().any(|w| l.contains(w));
         let film = ["film", "series", "television", "movie", "documentary"].iter().any(|w| l.contains(w));
         // ("2006 film directed by …" names a director too.)
-        if !film || (person && !l.contains("film directed") && !l.contains("film by")) {
+        if !sure && (!film || (person && !l.contains("film directed") && !l.contains("film by"))) {
             return None;
         }
         let full = p["original"]["source"].as_str()?.to_string();
@@ -627,6 +668,8 @@ fn wikipedia_found(j: &Json) -> Vec<Found> {
                 _ => p["thumbnail"]["source"].as_str()?.to_string(),
             },
             full,
+            wide: p["original"]["width"].as_i64() > p["original"]["height"].as_i64(),
+            more: String::new(),
         })
     });
     found.collect()
@@ -636,8 +679,7 @@ fn wikipedia_found(j: &Json) -> Vec<Found> {
 /// finds an IMDb number (tt0093603).
 fn tmdb(a: &Ask) -> Result<Vec<Found>, String> {
     let (title, key) = (a.title.as_str(), a.key.as_str());
-    let imdb = title.strip_prefix("tt").is_some_and(|n| n.len() >= 7 && n.bytes().all(|b| b.is_ascii_digit()));
-    let mut r = match imdb {
+    let mut r = match imdb(title).is_some() {
         true => request(&format!("https://api.themoviedb.org/3/find/{title}")).query("external_source", "imdb_id"),
         false => request("https://api.themoviedb.org/3/search/multi").query("query", title),
     };
@@ -659,12 +701,13 @@ fn tmdb_found(j: &Json, year: &str) -> Vec<Found> {
     let mut found: Vec<(bool, Found)> = lists
         .concat()
         .iter()
-        .filter_map(|r| {
+        .flat_map(|r| {
             let film = r["title"].is_string();
             let date = text(if film { &r["release_date"] } else { &r["first_air_date"] });
             let from: String = date.chars().take(4).collect();
-            // (People have no poster.)
-            let poster = r["poster_path"].as_str()?;
+            // (People have neither.)
+            let of = |path: &str, wide: bool, small: u32| r[path].as_str().map(|p| (p.to_string(), wide, small));
+            let pictures = [of("poster_path", false, 185), of("backdrop_path", true, 300)].into_iter().flatten();
             let found = Found {
                 title: text(if film { &r["title"] } else { &r["name"] }),
                 by: format!("{from} {}", if film { "film" } else { "series" }).trim().to_string(),
@@ -675,11 +718,15 @@ fn tmdb_found(j: &Json, year: &str) -> Vec<Found> {
                     Some(Language::name(code)).filter(|n| !n.is_empty()).unwrap_or_else(|| code.to_string())
                 },
                 source: "TMDB",
-                thumb: format!("https://image.tmdb.org/t/p/w185{poster}"),
-                full: format!("https://image.tmdb.org/t/p/w780{poster}"),
+                ..Default::default()
             };
             // Other years stay, further down.
-            Some((!year.is_empty() && from != year, found))
+            let other_year = !year.is_empty() && from != year;
+            let one = |(path, wide, small): (String, bool, u32)| {
+                let at = |width: u32| format!("https://image.tmdb.org/t/p/w{width}{path}");
+                (other_year, Found { thumb: at(small), full: at(780), wide, ..found.clone() })
+            };
+            pictures.map(one).collect::<Vec<_>>()
         })
         .collect();
     found.sort_by_key(|(other_year, _)| *other_year);
@@ -689,20 +736,31 @@ fn tmdb_found(j: &Json, year: &str) -> Vec<Found> {
 fn tvmaze(a: &Ask) -> Result<Vec<Found>, String> {
     let j = json("https://api.tvmaze.com/search/shows", &[("q", &a.title)])?;
     let list = j.as_array().cloned().unwrap_or_default();
-    let found = list.iter().filter_map(|r| {
-        let s = &r["show"];
-        let year: String = text(&s["premiered"]).chars().take(4).collect();
-        Some(Found {
-            title: text(&s["name"]),
-            by: format!("{year} series").trim().to_string(),
-            info: text(&s["network"]["country"]["name"]),
-            language: text(&s["language"]),
-            source: "TVmaze",
-            thumb: s["image"]["medium"].as_str()?.to_string(),
-            full: s["image"]["original"].as_str()?.to_string(),
-        })
-    });
-    Ok(found.collect())
+    Ok(list.iter().filter_map(|r| tvmaze_show(&r["show"])).collect())
+}
+
+fn tvmaze_imdb(a: &Ask) -> Result<Vec<Found>, String> {
+    match json("https://api.tvmaze.com/lookup/shows", &[("imdb", &a.title)]) {
+        Ok(s) => Ok(tvmaze_show(&s).into_iter().collect()),
+        // Not a series, or not one it knows.
+        Err(e) if e == "error 404" => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+fn tvmaze_show(s: &Json) -> Option<Found> {
+    let year: String = text(&s["premiered"]).chars().take(4).collect();
+    Some(Found {
+        title: text(&s["name"]),
+        by: format!("{year} series").trim().to_string(),
+        info: text(&s["network"]["country"]["name"]),
+        language: text(&s["language"]),
+        source: "TVmaze",
+        thumb: s["image"]["medium"].as_str()?.to_string(),
+        full: s["image"]["original"].as_str()?.to_string(),
+        wide: false,
+        more: format!("https://api.tvmaze.com/shows/{}/images", s["id"].as_i64()?),
+    })
 }
 
 #[cfg(test)]
@@ -722,7 +780,7 @@ mod tests {
 
     #[test]
     fn best_title_first_and_each_picture_once() {
-        let f = |t: &str, u: &str| Found { title: t.into(), by: String::new(), info: String::new(), language: String::new(), source: "x", thumb: String::new(), full: u.into() };
+        let f = |t: &str, u: &str| Found { title: t.into(), by: String::new(), source: "x", full: u.into(), ..Default::default() };
         let r = ranked(vec![f("Roja Remix Hits", "1"), f("Other", "2"), f("Roja", "3"), f("Roja", "3")], "Roja");
         assert_eq!(r.iter().map(|f| f.full.as_str()).collect::<Vec<_>>(), ["3", "1", "2"]);
     }
@@ -739,39 +797,45 @@ mod tests {
             page(2, "B", "1986 film directed by Someone"),
             page(1, "A", "1987 Indian film by Mani Ratnam"),
         ]}});
-        assert_eq!(wikipedia_found(&j).iter().map(|f| f.title.as_str()).collect::<Vec<_>>(), ["A", "B"]);
-        assert_eq!(wikipedia_found(&j)[0].language, "Tamil");
+        assert_eq!(wikipedia_found(&j, false).iter().map(|f| f.title.as_str()).collect::<Vec<_>>(), ["A", "B"]);
+        assert_eq!(wikipedia_found(&j, false)[0].language, "Tamil");
     }
 
     #[test]
     fn tmdb_answers() {
         let j = serde_json::json!({"results": [
             {"media_type": "movie", "title": "Nayakan", "release_date": "2010-02-01", "poster_path": "/b.jpg"},
-            {"media_type": "movie", "title": "Nayakan", "release_date": "1987-10-21", "poster_path": "/a.jpg"},
+            {"media_type": "movie", "title": "Nayakan", "release_date": "1987-10-21", "poster_path": "/a.jpg", "backdrop_path": "/wide.jpg"},
             {"media_type": "tv", "name": "Show", "first_air_date": "", "poster_path": "/c.jpg"},
             {"media_type": "movie", "title": "No poster", "poster_path": null},
             {"media_type": "person", "name": "Someone", "profile_path": "/p.jpg"},
         ]});
         let f = tmdb_found(&j, "1987");
-        assert_eq!(f.iter().map(|f| f.by.as_str()).collect::<Vec<_>>(), ["1987 film", "2010 film", "series"]);
+        assert_eq!(f.iter().map(|f| f.by.as_str()).collect::<Vec<_>>(), ["1987 film", "1987 film", "2010 film", "series"]);
+        assert_eq!((f[1].wide, f[1].full.as_str()), (true, "https://image.tmdb.org/t/p/w780/wide.jpg"));
+        assert_eq!(choices(f.clone())[0].pictures.len(), 2, "both shapes of one film");
         assert_eq!(f[0].full, "https://image.tmdb.org/t/p/w780/a.jpg");
-        assert_eq!(tmdb_found(&serde_json::json!({"movie_results": j["results"]}), "").len(), 3);
+        assert_eq!(tmdb_found(&serde_json::json!({"movie_results": j["results"]}), "").len(), 4);
     }
 
     #[test]
-    fn pictures_are_made_to_fit() {
-        let noise = image::RgbImage::from_fn(1600, 800, |x, y| {
-            let n = (x.wrapping_mul(7919) ^ y.wrapping_mul(104_729)).wrapping_mul(2_654_435_761);
-            image::Rgb([n as u8, (n >> 8) as u8, (n >> 16) as u8])
-        });
-        let mut png = std::io::Cursor::new(Vec::new());
-        noise.write_to(&mut png, image::ImageFormat::Png).unwrap();
-        let out = fit(png.into_inner()).unwrap();
-        let img = image::load_from_memory(&out).unwrap();
-        assert_eq!((img.width(), img.height()), (1000, 500));
-        assert!(out.starts_with(&[0xff, 0xd8]) && out.len() <= 500_000, "{}", out.len());
-        assert_eq!(fit(out.clone()).unwrap(), out, "already fits");
-        assert!(fit(b"<html>".to_vec()).is_err());
+    fn imdb_numbers_decide() {
+        assert_eq!(imdb(" tt0093603 ").as_deref(), Some("tt0093603"));
+        assert_eq!(imdb("https://m.imdb.com/title/tt0093603/?ref_=x").as_deref(), Some("tt0093603"));
+        for no in ["tt12", "Matt0093603", "https://a.example/tt0093603", "https://www.imdb.com/name/nm0000230/", "tt00936o3"] {
+            assert_eq!(imdb(no), None, "{no}");
+        }
+        fn none(_: &Ask) -> Result<Vec<Found>, String> {
+            Ok(Vec::new())
+        }
+        fn film(_: &Ask) -> Result<Vec<Found>, String> {
+            Ok(vec![Found { title: "Nayakan".into(), full: "1".into(), ..Default::default() }])
+        }
+        fn never(_: &Ask) -> Result<Vec<Found>, String> {
+            panic!("asked without need")
+        }
+        let r = search_in(&[("A", none), ("B", film), ("C", never)], &ask(Mode::Video, "tt0093603", "", Language::Any));
+        assert_eq!((r.found.len(), r.found[0].title.as_str(), r.more), (1, "Nayakan", false));
     }
 
     fn ask(mode: Mode, title: &str, by: &str, language: Language) -> Ask {
@@ -785,7 +849,7 @@ mod tests {
         }
         fn roja(a: &Ask) -> Result<Vec<Found>, String> {
             // Knows the album under another artist only.
-            let f = Found { title: "Roja (Soundtrack)".into(), by: String::new(), info: String::new(), language: String::new(), source: "x", thumb: String::new(), full: "1".into() };
+            let f = Found { title: "Roja (Soundtrack)".into(), by: String::new(), source: "x", full: "1".into(), ..Default::default() };
             Ok(if a.by.is_empty() { vec![f] } else { vec![] })
         }
         fn never(_: &Ask) -> Result<Vec<Found>, String> {
@@ -805,18 +869,17 @@ mod tests {
         let f = |by: &str, language: &str, u: &str| Found {
             title: "Don".into(),
             by: by.into(),
-            info: String::new(),
             language: language.into(),
             source: "x",
-            thumb: String::new(),
             full: u.into(),
+            ..Default::default()
         };
         let all = || vec![f("2022 film", "Tamil", "1"), f("1978 film", "Hindi", "2"), f("2022 film", "Tamil", "3"), f("1995 film", "", "4")];
         let c = choices(all());
         assert_eq!(c.iter().map(|c| (c.info.as_str(), c.pictures.len())).collect::<Vec<_>>(), [("Tamil", 2), ("Hindi", 1), ("", 1)]);
 
         let source = |_: &Ask| Ok(vec![
-            Found { title: "Don".into(), by: "a".into(), info: String::new(), language: "Hindi".into(), source: "x", thumb: String::new(), full: "1".into() },
+            Found { title: "Don".into(), by: "a".into(), info: String::new(), language: "Hindi".into(), source: "x", thumb: String::new(), full: "1".into(), ..Default::default() },
         ]);
         let r = search_in(&[("A", source)], &ask(Mode::Video, "Don", "", Language::Tamil));
         assert!(r.found.is_empty(), "a film in another language");
@@ -869,16 +932,31 @@ mod tests {
             choices(r.found.clone()).iter().take(6).for_each(|c| println!("   {} | {} | {} | {} ×{}", c.title, c.by, c.info, c.source, c.pictures.len()));
             assert!(r.found[0].title.to_lowercase().contains(&a.title.to_lowercase()), "{r:?}");
             // (Some MusicBrainz releases have no picture.)
-            let ok = r.found.iter().find_map(|f| thumbnail(&f.thumb).and(picture(&f.full).ok()).and_then(|b| fit(b).ok()));
+            let ok = r.found.iter().find_map(|f| thumbnail(&f.thumb).and(picture(&f.full).ok()).and_then(|b| crate::edit::fit(b).ok()));
             println!("   picture: {} bytes", ok.expect(&a.title).len());
             let again = Instant::now();
             assert_eq!(search(&a).found.len(), r.found.len());
             assert!(r.problem.is_some() || again.elapsed().as_millis() < 5, "remembered");
         }
+        // By IMDb number: a film and a series, and both shapes for the series.
+        for (id, name) in [("tt0093603", "Nayakan"), ("https://www.imdb.com/title/tt0903747/", "Breaking Bad")] {
+            let r = search(&ask(Mode::Video, id, "1950", Language::Hindi));
+            println!("== {id}: {r:?}");
+            assert!(r.found.len() == 1 && r.found[0].title.contains(name));
+            assert!(thumbnail(&r.found[0].full).is_some());
+            if !r.found[0].more.is_empty() {
+                let more = more_pictures(&r.found[0]);
+                assert!(more.iter().any(|f| f.wide) && more.iter().any(|f| !f.wide), "{more:?}");
+                let wide = crate::edit::fit(picture(&more.iter().find(|f| f.wide).unwrap().full).unwrap()).unwrap();
+                let p = crate::edit::preview(&wide).unwrap();
+                println!("   wide: {:?}, {} bytes", p.size, wide.len());
+                assert!(p.size.0 == 750 && p.size.1 < 750);
+            }
+        }
         // Links: a page, and the picture itself.
-        let page = linked("https://www.themoviedb.org/movie/157336").and_then(fit);
+        let page = linked("https://www.themoviedb.org/movie/157336").and_then(crate::edit::fit);
         println!("page link: {:?}", page.as_ref().map(Vec::len));
-        assert!(linked("https://en.wikipedia.org/wiki/Interstellar_(film)").and_then(fit).is_ok());
+        assert!(linked("https://en.wikipedia.org/wiki/Interstellar_(film)").and_then(crate::edit::fit).is_ok());
         assert!(linked("https://en.wikipedia.org/w/api.php?action=query&format=json").is_err());
     }
 }
