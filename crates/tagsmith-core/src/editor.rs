@@ -11,7 +11,9 @@ use halo_tags::{Field, Value};
 use crate::edit::{Change, Outcome, FRONT_COVER};
 use crate::folder::{self, Entry, FieldOrder, Filters};
 use crate::mode::{shared, Mode, Shared};
+use crate::known::{Known, PEOPLE};
 use crate::rename::{self, Renaming};
+use crate::suggest::{self, Suggestion};
 use crate::video::{Track, TrackKind};
 use crate::names;
 
@@ -19,6 +21,8 @@ use crate::names;
 const UNDO: usize = 30;
 /// Titles and numbers can be edited per file for up to this many files.
 pub const MAX_ROWS: usize = 200;
+/// Files looked at for suggestions.
+const MOST_SUGGESTED: usize = 500;
 
 /// What a finished write was.
 #[derive(Debug, Clone)]
@@ -137,6 +141,11 @@ impl Editor {
     /// The selected files, in table order.
     pub fn targets(&self) -> impl Iterator<Item = &Entry> {
         self.shown.iter().map(|i| &self.entries[*i]).filter(|e| self.selected.contains(&e.path))
+    }
+
+    /// The folder's files of this type.
+    pub fn of_type(&self, m: Mode) -> impl Iterator<Item = &Entry> + Clone {
+        self.entries.iter().filter(move |e| self.is_in(m, e))
     }
 
     pub fn count_of(&self, m: Mode) -> usize {
@@ -275,6 +284,7 @@ impl Editor {
     // ── Typing ────────────────────────────────────────────────────────────────
 
     pub fn edit(&mut self, f: Field, text: String) {
+        self.drop_rows(f);
         let unchanged = match self.shared(f) {
             Shared::Same(s) => s == text,
             // Emptied again after typing: leave the files' own values.
@@ -287,7 +297,55 @@ impl Editor {
         };
     }
 
+    /// What suggestions put into single files gives way to what is typed for
+    /// all of them.
+    fn drop_rows(&mut self, f: Field) {
+        if !self.per_file(f) {
+            self.row_edits.retain(|(_, of), _| of.0 != f);
+        }
+    }
+
+    /// With several files, title and number are set for each.
+    fn per_file(&self, f: Field) -> bool {
+        self.selected.len() > 1 && (f == Field::Title || f == self.mode.number())
+    }
+
+    /// Is this field edited, in all the files or some?
+    pub fn is_edited(&self, f: Field) -> bool {
+        self.edits.contains_key(&FieldOrder(f)) || self.row_edits.keys().any(|(_, of)| of.0 == f)
+    }
+
+    // ── Suggestions ───────────────────────────────────────────────────────────
+
+    /// Tags of the selected files that look wrong.
+    pub fn suggestions(&self, known: &Known) -> Vec<Suggestion> {
+        suggest::find(self.mode, self.targets().take(MOST_SUGGESTED), self.entries.iter().filter(|e| self.in_mode(e)), known)
+    }
+
+    /// Put a suggestion into the form; Save writes it.
+    pub fn accept(&mut self, s: &Suggestion) {
+        if !self.per_file(s.field) && self.targets().count() == s.files.len() {
+            return self.edit(s.field, s.to.clone());
+        }
+        for path in &s.files {
+            self.edit_row(path.clone(), s.field, s.to.clone());
+        }
+    }
+
+    /// The files of the folder with names the user has picked another spelling
+    /// for, with that one.
+    pub fn respelled(&self, known: &Known) -> Vec<Change> {
+        let files = self.entries.iter().filter(|e| self.in_mode(e) && e.error.is_none());
+        let of = |e: &Entry| {
+            let f = self.mode.filters().into_iter().filter(|f| PEOPLE.contains(f));
+            let fields: Vec<_> = f.filter_map(|f| Some((f, suggest::spelled(f, &e.tags.get(f), known)?))).collect();
+            (!fields.is_empty()).then(|| Change { path: e.path.clone(), fields, ..Default::default() })
+        };
+        files.filter_map(of).collect()
+    }
+
     pub fn clear_field(&mut self, f: Field) {
+        self.drop_rows(f);
         if self.shared(f) != Shared::Same(String::new()) {
             self.edits.insert(FieldOrder(f), String::new());
         }
@@ -295,6 +353,7 @@ impl Editor {
 
     pub fn revert_field(&mut self, f: Field) {
         self.edits.remove(&FieldOrder(f));
+        self.drop_rows(f);
     }
 
     /// Number the selected files in the order they are shown.
@@ -386,8 +445,10 @@ impl Editor {
         let mut out: Vec<Change> = Vec::new();
         for e in self.targets() {
             let mut fields = common.clone();
-            for f in [self.mode.number(), Field::Title] {
-                if let Some(text) = self.row_edits.get(&(e.path.clone(), FieldOrder(f))) {
+            for ((path, FieldOrder(f)), text) in &self.row_edits {
+                if *path == e.path {
+                    let f = *f;
+                    fields.retain(|(of, _)| *of != f);
                     fields.push((f, names::from_text(f, text)?));
                 }
             }

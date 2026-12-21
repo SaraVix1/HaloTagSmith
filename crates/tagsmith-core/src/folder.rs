@@ -239,10 +239,10 @@ pub fn facet<'a>(entries: impl Iterator<Item = &'a Entry>, field: Field) -> Vec<
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn entry(path: &str, tags: Tags) -> Entry {
+    pub fn entry(path: &str, tags: Tags) -> Entry {
         Entry { path: path.into(), stamp: Stamp { modified: None, size: 0 }, settled: true, tags, tracks: vec![], error: None }
     }
 

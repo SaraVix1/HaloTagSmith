@@ -9,11 +9,11 @@ use tagsmith_core::edit::{self, Change, Saving};
 use tagsmith_core::editor::Written;
 use tagsmith_core::folder::{scan, FieldOrder, Progress};
 use tagsmith_core::mode::{Mode, Shared};
-use tagsmith_core::online::{Answer, Found};
+use tagsmith_core::online::{Answer, Found, Spelling};
 use tagsmith_core::settings::Settings;
 use tagsmith_core::{Field, Value};
 
-use crate::app::{App, Message};
+use crate::app::{App, Message, Typing};
 use crate::form::columns;
 
 fn wav(path: &Path, fields: Vec<(Field, Value)>) {
@@ -603,4 +603,68 @@ fn an_imdb_number_opens_its_pictures() {
     r.send(Message::OnlineOthers(n, 0, vec![f("2", false), f("3", true)]));
     let o = r.app.online.as_ref().unwrap();
     assert_eq!((o.thumbs.len(), o.found.as_ref().unwrap()[0].pictures.len()), (3, 3));
+}
+
+#[test]
+fn known_names_are_offered_while_typing() {
+    let mut r = Run::new();
+    r.select(&["a.wav"]);
+    r.send(Message::Edit(Field::Composers, "Raja; ilai".into()));
+    let (at, names) = r.app.matches.clone().unwrap();
+    assert_eq!((at, names), (Typing::Form(Field::Composers), vec!["Ilaiyaraaja".to_string()]));
+    r.send(Message::UseName("Ilaiyaraaja".into()));
+    assert_eq!(r.app.editor.edits[&FieldOrder(Field::Composers)], "Raja; Ilaiyaraaja");
+    assert!(r.app.matches.is_none());
+    r.send(Message::Edit(Field::Artists, "ilai".into()));
+    assert!(r.app.matches.is_none(), "composers are not artists");
+}
+
+#[test]
+fn picked_spellings_reach_the_files() {
+    let mut r = Run::new();
+    r.send(Message::ShowNames(true));
+    r.send(Message::CheckNames);
+    assert_eq!(r.app.names.total, 3);
+    r.send(Message::NamesLookedUp(1, vec![("Ilaiyaraaja".into(), Spelling::Right)]));
+    // Left, in the order of the list: Deva, Raja.
+    let answers = [Ok(Spelling::Unknown), Ok(Spelling::Other("Ilaiyaraaja".into()))];
+    for (n, a) in answers.into_iter().enumerate() {
+        r.send(Message::NameChecked(99, Err("from an earlier check".into())));
+        r.send(Message::NameChecked(n as u64 + 2, a));
+    }
+    assert!(r.app.names.queue.is_empty() && r.app.to_check().is_empty());
+    assert_eq!(r.app.names.found, [("Raja".to_string(), "Ilaiyaraaja".to_string())]);
+    r.send(Message::PickSpelling(0, true));
+    assert_eq!((r.app.names.respell, r.app.names.found.len()), (2, 0));
+    let changes = r.app.editor.respelled(&r.app.known);
+    assert_eq!(changes[1].fields, [(Field::Composers, list("Ilaiyaraaja, Deva"))]);
+    r.write(Message::Respell, changes);
+    assert_eq!(r.app.names.respell, 0);
+    // Another folder keeps the memory.
+    r.send(Message::Open(r.dir.path().into(), None));
+    assert!(!r.app.names.open && r.app.known.fix("Raja") == Some("Ilaiyaraaja"));
+}
+
+#[test]
+fn suggestions_go_through_the_form() {
+    let mut r = Run::new();
+    let song = |title: &str, by: &str| vec![(Field::Title, text(title)), (Field::Album, text("Mix")), (Field::AlbumArtists, list(by))];
+    for (n, title, by) in [("m1.wav", "One_Two", "Deva"), ("m2.wav", "Song - Site.com", "Deva"), ("m3.wav", "Fine", "Devaa")] {
+        wav(&r.path(n), song(title, by));
+    }
+    r.send(Message::FolderChanged);
+    r.select(&["m1.wav", "m2.wav", "m3.wav"]);
+    let to = |r: &Run| r.app.suggestions().map(|s| s.to.clone()).collect::<Vec<_>>();
+    assert_eq!(to(&r), ["One Two", "Song", "Deva"]);
+    let first = r.app.suggestions().next().unwrap().clone();
+    r.send(Message::KeepTag(first));
+    r.send(Message::AcceptAll);
+    assert!(to(&r).is_empty() && r.app.editor.dirty());
+    let changes = r.app.editor.changes().unwrap();
+    assert_eq!(changes.iter().map(|c| c.path.clone()).collect::<Vec<_>>(), [r.path("m2.wav"), r.path("m3.wav")]);
+    r.write(Message::Save, changes);
+    assert!(to(&r).is_empty());
+    // What is typed for all takes the place of single suggestions.
+    r.send(Message::Edit(Field::AlbumArtists, "X".into()));
+    assert!(r.app.editor.changes().unwrap().iter().all(|c| c.fields == [(Field::AlbumArtists, list("X"))]));
 }

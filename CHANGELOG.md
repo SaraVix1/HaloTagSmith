@@ -21,6 +21,9 @@ Add a line under the top heading (the version `dev` carries) with every change a
 - New covers and posters follow Halo Music Player's rules, wherever they come from: a JPEG of at most 750 × 750 pixels and under 500 KB, at the best quality that fits. WebP, GIF and BMP pictures can be used too.
 - The cover is shown large in the editor; double-click it to see it as large as the window. Crop the old or the new cover at any time: 1:1 or free for music and audiobooks, vertical (2:3), horizontal (16:9) or free for videos.
 - The online search for videos shows vertical and horizontal pictures, and finds a film or series by its IMDb ID or link.
+- Suggestions for the selected files: tags with odd characters (site names, "320kbps", underscores, broken letters), and album artists that differ from the rest of the album. Take each one, all of them, or say it's right as it is.
+- Names already known are offered while you type, each field with its own: Composer only suggests composers.
+- **Names** page: the names of every folder you open, remembered in a file of their own. When you press the button, new names are looked up online and other spellings suggested; the one you pick is kept, and can be written into the folder's files at once.
 - A poster attached to an MKV under any name is shown, kept and replaced as its cover.
 - Undo any save, see changes made outside Tagsmith by themselves, and pick a light or dark theme.
 

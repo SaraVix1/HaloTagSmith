@@ -12,10 +12,12 @@ use tagsmith_core::crop::{Area, Crop, Shape};
 use tagsmith_core::edit::{self, check_all, Change, NewCover, Outcome, Preview, Saving};
 use tagsmith_core::editor::{count, CoverEdit, Editor, Written};
 use tagsmith_core::folder::{self, Entry, FieldOrder, Progress};
+use tagsmith_core::known::{self, Known, State};
 use tagsmith_core::mode::{Mode, Shared};
-use tagsmith_core::online::{self, Answer, Ask, Choice, Found, Language};
+use tagsmith_core::online::{self, Answer, Ask, Choice, Found, Language, Spelling};
 use tagsmith_core::rename::Renaming;
 use tagsmith_core::settings::Settings;
+use tagsmith_core::suggest::Suggestion;
 use tagsmith_core::video::{self, SaveMode};
 use tagsmith_core::{watch, Field};
 
@@ -108,6 +110,31 @@ pub enum Message {
     CloseOnline,
     RemoveCover,
     RevertCover,
+    // Suggestions for tags that look wrong.
+    Accept(Suggestion),
+    AcceptAll,
+    /// It's right as it is.
+    KeepTag(Suggestion),
+    /// A known name for the one being typed.
+    UseName(String),
+
+    // The page of known names.
+    ShowNames(bool),
+    NamesOf(Mode),
+    NamesIn(Field),
+    FindKnown(String),
+    KnownScrolled(f32),
+    ForgetName(String),
+    CheckNames,
+    StopCheck,
+    /// What the lookup of all of them together could tell.
+    NamesLookedUp(u64, Vec<(String, Spelling)>),
+    NameChecked(u64, Result<Spelling, String>),
+    /// The user's answer for one of the found spellings: that one, or their own.
+    PickSpelling(usize, bool),
+    /// Write the picked spellings into the open folder's files.
+    Respell,
+
     /// The cover large, over the window.
     Enlarge(bool),
     /// Crop the new cover, else the one in the file.
@@ -204,6 +231,48 @@ pub struct Drag {
     widths: Vec<f32>,
 }
 
+/// What is being typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Typing {
+    Form(Field),
+    /// The new name for the ticked ones.
+    Rename,
+}
+
+/// The page of known names.
+pub struct NamesPage {
+    pub open: bool,
+    pub mode: Mode,
+    pub field: Field,
+    pub search: String,
+    pub offset: f32,
+    /// Names still to be checked online, the one being asked for first.
+    pub queue: Vec<(Mode, String)>,
+    pub total: usize,
+    check: u64,
+    /// Names written otherwise online, until the user has picked.
+    pub found: Vec<(String, String)>,
+    /// Files of the open folder that have names with another picked spelling.
+    pub respell: usize,
+}
+
+impl Default for NamesPage {
+    fn default() -> NamesPage {
+        NamesPage {
+            open: false,
+            mode: Mode::Music,
+            field: Mode::Music.filters()[0],
+            search: String::new(),
+            offset: 0.0,
+            queue: Vec::new(),
+            total: 0,
+            check: 0,
+            found: Vec::new(),
+            respell: 0,
+        }
+    }
+}
+
 /// The crop dialog.
 pub struct Cropping {
     /// Which opening of the dialog this is.
@@ -241,6 +310,11 @@ pub struct App {
     cover_token: u64,
     /// The picture of a `CoverEdit::Set`, and what it was made of.
     pub new_cover: Option<(image::Handle, Arc<Vec<u8>>)>,
+    pub known: Known,
+    pub names: NamesPage,
+    suggestions: Vec<Suggestion>,
+    /// Known names for what is being typed.
+    pub matches: Option<(Typing, Vec<String>)>,
     pub enlarged: bool,
     pub crop: Option<Cropping>,
     crops: u64,
@@ -299,6 +373,10 @@ impl App {
             covers_differ: false,
             cover_token: 0,
             new_cover: None,
+            known: Known::default(),
+            names: NamesPage::default(),
+            suggestions: Vec::new(),
+            matches: None,
             enlarged: false,
             crop: None,
             crops: 0,
@@ -337,7 +415,9 @@ impl App {
     fn reset(&mut self) {
         let settings = std::mem::take(&mut self.settings);
         let (covers, journals) = (self.covers.clone(), self.journals.clone());
-        *self = App { covers, journals, modifiers: self.modifiers, searches: self.searches, crops: self.crops, ..App::new(settings) };
+        let (known, names) = (std::mem::take(&mut self.known), std::mem::take(&mut self.names));
+        let names = NamesPage { open: false, ..names };
+        *self = App { covers, journals, known, names, modifiers: self.modifiers, searches: self.searches, crops: self.crops, ..App::new(settings) };
     }
 
     fn writing(&self) -> bool {
@@ -376,8 +456,20 @@ impl App {
             self.asking = Some(Box::new(message));
             return Task::none();
         }
+        if let (Message::UseName(name), Some((t, _))) = (&message, self.matches.take_if(|_| matches!(message, Message::UseName(_)))) {
+            let (f, text) = self.typed(t);
+            let text = known::complete(f, text, name);
+            match t {
+                Typing::Form(f) => self.editor.edit(f, text),
+                Typing::Rename => self.editor.type_rename(text),
+            }
+            return Task::none();
+        }
+        if !matches!(message, Message::Tick | Message::Modifiers(_) | Message::Nothing | Message::FolderChanged) {
+            self.matches = None;
+        }
         match message {
-            Message::Nothing => {}
+            Message::Nothing | Message::UseName(_) => {}
             Message::Tick => {}
             Message::Modifiers(m) => self.modifiers = m,
 
@@ -445,6 +537,7 @@ impl App {
                             self.settings.opened(self.editor.mode, &root);
                             settings::save(&self.settings);
                         }
+                        self.learn();
                     }
                     Err(e) => {
                         self.note = Some((e, true));
@@ -493,7 +586,10 @@ impl App {
                 self.editor.drop_filter(f);
                 return self.refresh();
             }
-            Message::RenameTo(s) => self.editor.type_rename(s),
+            Message::RenameTo(s) => {
+                self.editor.type_rename(s);
+                self.match_names(Typing::Rename);
+            }
             Message::Rename => {
                 let changes = self.editor.rename_changes();
                 if changes.is_empty() {
@@ -525,6 +621,7 @@ impl App {
                     || self.online.is_some()
                     || self.crop.is_some()
                     || self.enlarged
+                    || self.names.open
                     || self.folders_open;
                 return match c {
                     _ if dialog => Task::none(),
@@ -574,7 +671,21 @@ impl App {
             Message::NamesScrolled(y) => self.names_offset = y,
 
             // ── Form ──
-            Message::Edit(f, text) => self.editor.edit(f, text),
+            Message::Edit(f, text) => {
+                self.editor.edit(f, text);
+                self.match_names(Typing::Form(f));
+            }
+            Message::Accept(s) => self.editor.accept(&s),
+            Message::AcceptAll => {
+                for s in self.suggestions().cloned().collect::<Vec<_>>() {
+                    self.editor.accept(&s);
+                }
+            }
+            Message::KeepTag(s) => {
+                self.known.keep(self.editor.mode, s.field, &s.from, &s.to);
+                settings::save_names(&self.known);
+                self.suggestions.retain(|o| *o != s);
+            }
             Message::ClearField(f) => {
                 self.editor.clear_field(f);
                 if f == Field::Description {
@@ -885,6 +996,8 @@ impl App {
                 self.crop = None;
                 self.enlarged = false;
                 self.renaming = None;
+                // One thing at a time: the page is under the dialogs.
+                self.names.open &= self.folders_open;
                 self.folders_open = false;
             }
 
@@ -897,6 +1010,89 @@ impl App {
                 }
                 let covers = self.covers.clone();
                 return Task::perform(blocking(move || edit::stage_cover(&path, &covers)), |r| Message::CoverPicked(r.and_then(|r| r)));
+            }
+
+            // ── Known names ──
+            Message::ShowNames(on) => {
+                self.names.open = on;
+                self.folders_open = false;
+                if on && self.folder.is_some() && self.names.mode != self.editor.mode {
+                    return self.update(Message::NamesOf(self.editor.mode));
+                }
+            }
+            Message::NamesOf(m) => (self.names.mode, self.names.field, self.names.offset) = (m, m.filters()[0], 0.0),
+            Message::NamesIn(f) => (self.names.field, self.names.offset) = (f, 0.0),
+            Message::FindKnown(s) => (self.names.search, self.names.offset) = (s, 0.0),
+            Message::KnownScrolled(y) => self.names.offset = y,
+            Message::ForgetName(n) => {
+                self.known.forget(self.names.mode, self.names.field, &n);
+                settings::save_names(&self.known);
+            }
+            Message::CheckNames => {
+                if !self.names.queue.is_empty() {
+                    return Task::none();
+                }
+                let queue = self.to_check();
+                self.names.total = queue.len();
+                self.names.check += 1;
+                let n = self.names.check;
+                let all: Vec<String> = queue.iter().map(|(_, n)| n.clone()).collect();
+                self.names.queue = queue;
+                let look = blocking(move || online::check_names(&all));
+                return Task::perform(look, move |r| Message::NamesLookedUp(n, r.unwrap_or_default()));
+            }
+            Message::StopCheck => {
+                self.names.check += 1;
+                self.names.queue.clear();
+            }
+            Message::NamesLookedUp(n, known) => {
+                if n != self.names.check {
+                    return Task::none();
+                }
+                for (name, s) in known {
+                    self.names.queue.retain(|(_, q)| *q != name);
+                    self.name_checked(name, s);
+                }
+                settings::save_names(&self.known);
+                return self.check_next();
+            }
+            Message::NameChecked(n, result) => {
+                if n != self.names.check || self.names.queue.is_empty() {
+                    return Task::none();
+                }
+                let (_, name) = self.names.queue.remove(0);
+                match result {
+                    Ok(s) => self.name_checked(name, s),
+                    Err(e) => {
+                        let left = self.names.queue.len() + 1;
+                        self.names.queue.clear();
+                        self.note = Some((format!("The check stopped with {left} names left: {e}. Press Check again later to go on."), true));
+                    }
+                }
+                // (Not after each of thousands.)
+                if self.names.queue.len().is_multiple_of(10) {
+                    settings::save_names(&self.known);
+                }
+                return self.check_next();
+            }
+            Message::PickSpelling(i, online) => {
+                if i < self.names.found.len() {
+                    let (wrong, right) = self.names.found.remove(i);
+                    self.known.pick(&wrong, if online { &right } else { &wrong });
+                    settings::save_names(&self.known);
+                    self.suggest();
+                }
+            }
+            Message::Respell => {
+                let changes = self.editor.respelled(&self.known);
+                if changes.is_empty() {
+                    return Task::none();
+                }
+                if let Err(e) = check_all(&changes) {
+                    self.note = Some((e, true));
+                    return Task::none();
+                }
+                return self.write(changes, Written::Edit("Spelling of names".into()), Message::Respell);
             }
 
             // ── Saving ──
@@ -1109,6 +1305,64 @@ impl App {
         self.editor.targets().filter(|e| self.editor.mode != Mode::Video && e.error.is_none() && player::can_play(&e.path))
     }
 
+    /// Suggestions for the selected files, without those for what is edited.
+    pub fn suggestions(&self) -> impl Iterator<Item = &Suggestion> {
+        self.suggestions.iter().filter(|s| !self.editor.is_edited(s.field))
+    }
+
+    fn suggest(&mut self) {
+        self.suggestions = self.editor.suggestions(&self.known);
+        self.names.respell = self.editor.respelled(&self.known).len();
+    }
+
+    /// Remember the names in the open folder's files.
+    fn learn(&mut self) {
+        let mut new = false;
+        for m in Mode::ALL {
+            new |= self.known.learn(m, self.editor.of_type(m));
+        }
+        if new {
+            settings::save_names(&self.known);
+        }
+    }
+
+    /// Names not checked online yet, nor waiting for the user's pick.
+    pub fn to_check(&self) -> Vec<(Mode, String)> {
+        let mut all = self.known.unchecked();
+        all.retain(|(_, n)| !self.names.found.iter().any(|(wrong, _)| wrong == n));
+        all
+    }
+
+    fn typed(&self, t: Typing) -> (Field, &str) {
+        match t {
+            Typing::Form(f) => (f, self.editor.edits.get(&FieldOrder(f)).map(String::as_str).unwrap_or("")),
+            Typing::Rename => (self.editor.filter_field, &self.editor.rename_to),
+        }
+    }
+
+    fn match_names(&mut self, t: Typing) {
+        let (f, text) = self.typed(t);
+        let found = self.known.matches(self.editor.mode, f, text);
+        self.matches = (!found.is_empty()).then_some((t, found));
+    }
+
+    fn name_checked(&mut self, name: String, s: Spelling) {
+        match s {
+            Spelling::Right => self.known.set(&name, State::Right),
+            Spelling::Unknown => self.known.set(&name, State::Unknown),
+            Spelling::Other(right) => self.names.found.push((name, right)),
+            Spelling::Later => {}
+        }
+    }
+
+    /// Ask for the next name of the queue.
+    fn check_next(&mut self) -> Task<Message> {
+        self.names.check += 1;
+        let n = self.names.check;
+        let Some((mode, name)) = self.names.queue.first().cloned() else { return Task::none() };
+        Task::perform(blocking(move || online::check_name(mode, &name)), move |r| Message::NameChecked(n, r.and_then(|r| r)))
+    }
+
     /// The cover the form shows: the new one, or that of the files.
     pub fn shown_cover(&self) -> Option<&image::Handle> {
         match self.editor.cover_edit {
@@ -1127,6 +1381,7 @@ impl App {
         if !self.editor.edits.contains_key(&FieldOrder(Field::Description)) {
             self.reset_description();
         }
+        self.suggest();
         self.cover_token += 1;
         let token = self.cover_token;
         let paths: Vec<PathBuf> = self.editor.targets().take(COVERS_COMPARED).map(|e| e.path.clone()).collect();
@@ -1234,6 +1489,7 @@ fn moves_on(m: &Message) -> bool {
             | Message::ClearNames
             | Message::DropFilter(_)
             | Message::Rename
+            | Message::Respell
             | Message::Undo
             | Message::Search(_)
             | Message::RowClicked(_)

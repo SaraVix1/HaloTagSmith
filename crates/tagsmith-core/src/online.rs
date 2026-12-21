@@ -13,6 +13,7 @@ use serde_json::Value as Json;
 use crate::edit::NewCover;
 use crate::folder::Entry;
 use crate::mode::Mode;
+use crate::names;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Found {
@@ -370,12 +371,17 @@ fn request(url: &str) -> ureq::Request {
 }
 
 fn call(r: ureq::Request) -> Result<ureq::Response, String> {
+    call_waiting(r, 5)
+}
+
+/// `most`: seconds to wait when asked to.
+fn call_waiting(r: ureq::Request, most: u64) -> Result<ureq::Response, String> {
     let mut result = r.clone().call();
     for _ in 0..2 {
         // Too fast for them: they say how long to wait, mostly a second.
         let Err(ureq::Error::Status(429 | 503, answer)) = &result else { break };
         let wait = answer.header("Retry-After").map_or(Some(1), |s| s.trim().parse().ok());
-        let Some(wait) = wait.filter(|s| *s <= 5) else { break };
+        let Some(wait) = wait.filter(|s| *s <= most) else { break };
         std::thread::sleep(Duration::from_secs(wait.max(1)));
         result = r.clone().call();
     }
@@ -541,16 +547,22 @@ fn apple_seasons(a: &Ask) -> Result<Vec<Found>, String> {
     apple("US", "tvSeason", &a.title)
 }
 
-fn musicbrainz(a: &Ask) -> Result<Vec<Found>, String> {
-    // At most one request per second.
+/// At most one request per second.
+fn musicbrainz_turn() {
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
-    {
-        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(t) = *last {
-            std::thread::sleep(Duration::from_millis(1100).saturating_sub(t.elapsed()));
-        }
-        *last = Some(Instant::now());
+    wait_turn(&LAST);
+}
+
+fn wait_turn(last: &Mutex<Option<Instant>>) {
+    let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(t) = *last {
+        std::thread::sleep(Duration::from_millis(1100).saturating_sub(t.elapsed()));
     }
+    *last = Some(Instant::now());
+}
+
+fn musicbrainz(a: &Ask) -> Result<Vec<Found>, String> {
+    musicbrainz_turn();
     let (title, by) = (plain(&a.title), plain(&a.by));
     let mut q = format!("release:({title})");
     if !by.is_empty() {
@@ -763,6 +775,127 @@ fn tvmaze_show(s: &Json) -> Option<Found> {
     })
 }
 
+// ── Spelling of names ─────────────────────────────────────────────────────────
+
+/// What is known online about how a name is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Spelling {
+    Right,
+    /// Mostly written so.
+    Other(String),
+    Unknown,
+    /// Not everyone who may know it could be asked.
+    Later,
+}
+
+/// Many names are checked in a row, and Wikipedia allows about ten requests a
+/// minute: wait as long as it says. (Nobody waits for this one.)
+fn wikipedia_patient(query: &[(&str, &str)]) -> Result<Json, String> {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    wait_turn(&LAST);
+    let r = request("https://en.wikipedia.org/w/api.php").query("action", "query").query("format", "json").query("formatversion", "2");
+    let r = query.iter().fold(r, |r, (k, v)| r.query(k, v));
+    call_waiting(r, 90)?.into_json().map_err(|_| "an answer that makes no sense".into())
+}
+
+/// Look up many names at once: those that are the name of an article are right,
+/// and other spellings often lead to one. The rest needs [`check_name`].
+pub fn check_names(all: &[String]) -> Vec<(String, Spelling)> {
+    let fit: Vec<&str> = all.iter().map(String::as_str).filter(|n| n.len() < 200 && !n.contains(['|', '#', '[', ']', '{', '}', '<', '>', '_'])).collect();
+    let mut out = Vec::new();
+    for some in fit.chunks(50) {
+        let Ok(j) = wikipedia_patient(&[("titles", &some.join("|")), ("redirects", "1")]) else { break };
+        out.extend(some.iter().filter_map(|n| Some((n.to_string(), looked_up(n, &j)?))));
+    }
+    out
+}
+
+fn looked_up(name: &str, j: &Json) -> Option<Spelling> {
+    let list = |what: &str| j["query"][what].as_array().into_iter().flatten();
+    let to = list("redirects").find(|r| r["from"] == name).map_or(Some(name), |r| r["to"].as_str())?;
+    list("pages").find(|p| p["title"] == to && p["missing"] != true)?;
+    let who = to.split(" (").next().unwrap_or(to);
+    // Other spellings begin alike; else it leads to another thing or person.
+    let first = |s: &str| names::key(s).chars().next();
+    (who == name || names::alike(who, name) || first(who) == first(name)).then(|| spelling(name, who))
+}
+
+/// Ask how the name of an artist, author, director … is written.
+pub fn check_name(m: Mode, name: &str) -> Result<Spelling, String> {
+    let ask = |what: &str| {
+        let query = [
+            ("list", "search"),
+            ("srlimit", "5"),
+            ("srinfo", "suggestion"),
+            ("srprop", "redirecttitle"),
+            ("srsearch", what),
+        ];
+        wikipedia_patient(&query)
+    };
+    let j = ask(&plain(name))?;
+    if let Some(s) = wikipedia_spelling(name, name, &j) {
+        return Ok(s);
+    }
+    // "Did you mean": only when it is about as long and has the same letters.
+    if let Some(meant) = j["query"]["searchinfo"]["suggestion"].as_str().filter(|s| names::alike(s, name)) {
+        if let Some(s) = wikipedia_spelling(name, meant, &ask(meant)?) {
+            return Ok(s);
+        }
+    }
+    if m != Mode::Music {
+        return Ok(Spelling::Unknown);
+    }
+    musicbrainz_turn();
+    let query = [("query", plain(name)), ("limit", "5".into()), ("fmt", "json".into())];
+    let query: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    Ok(match json("https://musicbrainz.org/ws/2/artist", &query) {
+        Ok(j) => musicbrainz_spelling(name, &j).unwrap_or(Spelling::Unknown),
+        Err(_) => Spelling::Later,
+    })
+}
+
+fn spelling(name: &str, right: &str) -> Spelling {
+    if name == right { Spelling::Right } else { Spelling::Other(right.to_string()) }
+}
+
+/// `meant` is what was searched for, maybe not quite `name`.
+fn wikipedia_spelling(name: &str, meant: &str, j: &Json) -> Option<Spelling> {
+    const PEOPLE: [&str; 14] = ["composer", "music", "singer", "actor", "actress", "director", "writer", "author", "band", "lyricist",
+        "poet", "group", "producer", "rapper"];
+    let list = j["query"]["search"].as_array()?;
+    let pages = || {
+        list.iter().filter_map(|p| {
+            let title = p["title"].as_str()?;
+            // "Mani Ratnam (film)" isn't a person.
+            let (who, what) = title.split_once(" (").unwrap_or((title, ""));
+            let from = p["redirecttitle"].as_str().unwrap_or("");
+            (what.is_empty() || PEOPLE.iter().any(|w| what.contains(w))).then_some((who, from))
+        })
+    };
+    let key = names::key(meant);
+    if key.is_empty() {
+        return None;
+    }
+    let same = pages().find(|(who, _)| *who == name);
+    let same = same.or_else(|| pages().find(|(who, _)| names::key(who) == key));
+    let same = same.or_else(|| pages().find(|(_, from)| names::key(from) == key));
+    let same = same.or_else(|| pages().find(|(who, _)| names::alike(who, meant)));
+    same.map(|(who, _)| spelling(name, who))
+}
+
+fn musicbrainz_spelling(name: &str, j: &Json) -> Option<Spelling> {
+    let key = names::key(name);
+    let good = j["artists"].as_array()?.iter().filter(|a| a["score"].as_i64() >= Some(80));
+    let mut found = good.filter_map(|a| {
+        let who = a["name"].as_str()?;
+        let alias = || a["aliases"].as_array().into_iter().flatten().any(|x| names::key(x["name"].as_str().unwrap_or("")) == key);
+        (names::key(who) == key || alias() || names::alike(who, name)).then(|| spelling(name, who))
+    });
+    let first = found.next()?;
+    // Two with nearly one name: if one is written just so, it is that one.
+    Some(if found.any(|s| s == Spelling::Right) { Spelling::Right } else { first })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -836,6 +969,50 @@ mod tests {
         }
         let r = search_in(&[("A", none), ("B", film), ("C", never)], &ask(Mode::Video, "tt0093603", "", Language::Any));
         assert_eq!((r.found.len(), r.found[0].title.as_str(), r.more), (1, "Nayakan", false));
+    }
+
+    #[test]
+    fn spelling_of_names() {
+        let page = |t: &str, from: &str| serde_json::json!({"title": t, "redirecttitle": from});
+        let j = serde_json::json!({"query": {"search": [page("Mani Rathnam (film)", ""), page("Mani Ratnam", ""), page("A. R. Rahman", ""), page("Ilaiyaraaja", "Ilayaraja")]}});
+        let s = |n: &str, meant: &str| wikipedia_spelling(n, meant, &j);
+        let other = |s: &str| Some(Spelling::Other(s.into()));
+        assert_eq!(s("Mani Rathnam", "Mani Rathnam"), other("Mani Ratnam"));
+        assert_eq!(s("A. R. Rahman", "A. R. Rahman"), Some(Spelling::Right));
+        assert_eq!(s("A.R Rahman", "A.R Rahman"), other("A. R. Rahman"));
+        assert_eq!(s("Illayaraja", "ilayaraja"), other("Ilaiyaraaja"));
+        assert_eq!(s("Vidyasagar", "Vidyasagar"), None);
+        let j = serde_json::json!({"query": {"redirects": [{"from": "Ilayaraja", "to": "Ilaiyaraaja"}, {"from": "Minmini", "to": "Firefly"}],
+            "pages": [{"title": "Ilaiyaraaja"}, {"title": "Firefly"}, {"title": "K. S. Chithra"}, {"title": "Nobody", "missing": true}]}});
+        assert_eq!(looked_up("Ilayaraja", &j), other("Ilaiyaraaja"));
+        assert_eq!(looked_up("K. S. Chithra", &j), Some(Spelling::Right));
+        assert_eq!((looked_up("Minmini", &j), looked_up("Nobody", &j)), (None, None));
+        let m = serde_json::json!({"artists": [{"score": 100, "name": "Harris Jayaraj", "aliases": [{"name": "Haris Jeyaraj"}]}, {"score": 40, "name": "Deva"}]});
+        assert_eq!(musicbrainz_spelling("haris jeyaraj", &m), other("Harris Jayaraj"));
+        assert_eq!(musicbrainz_spelling("Deva", &m), None);
+    }
+
+    /// Real requests, see `live`.
+    #[test]
+    #[ignore]
+    fn live_names() {
+        let many = ["Ilayaraja", "Yuvan Shankar Raja", "Hariharan", "Haris Jeyaraj", "Qwzx Blorfen"].map(String::from);
+        println!("at once: {:?}", check_names(&many));
+        for (m, name, right) in [
+            (Mode::Music, "Haris Jeyaraj", "Harris Jayaraj"),
+            (Mode::Music, "Illayaraja", "Ilaiyaraaja"),
+            (Mode::Music, "A.R Rahman", "A. R. Rahman"),
+            (Mode::Music, "Yuvan Shankar Raja", "Yuvan Shankar Raja"),
+            (Mode::Books, "Kalki Krishnamurty", "Kalki Krishnamurthy"),
+            (Mode::Video, "Christoper Nolan", "Christopher Nolan"),
+            (Mode::Video, "Mani Rathnam", "Mani Ratnam"),
+            (Mode::Video, "Vijay Sethupathy", "Vijay Sethupathi"),
+            (Mode::Music, "Qwzx Blorfen", ""),
+        ] {
+            let s = check_name(m, name);
+            println!("{name}: {s:?} (hoped for: {right:?})");
+            assert!(s.is_ok());
+        }
     }
 
     fn ask(mode: Mode, title: &str, by: &str, language: Language) -> Ask {

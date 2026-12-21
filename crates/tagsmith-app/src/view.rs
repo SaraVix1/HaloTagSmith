@@ -10,13 +10,14 @@ use iced::{Alignment, ContentFit, Element, Length, Padding};
 use tagsmith_core::crop::Shape;
 use tagsmith_core::editor::{count, CoverEdit, MAX_ROWS};
 use tagsmith_core::folder::{Entry, FieldOrder};
+use tagsmith_core::known::{self, State, PEOPLE};
 use tagsmith_core::mode::{Mode, Shared};
 use tagsmith_core::online::{self, Choice};
 use tagsmith_core::rename::Renaming;
 use tagsmith_core::video::{size, TrackKind};
 use tagsmith_core::{names, Field, Kind};
 
-use crate::app::{folder_name, App, Cropping, Message, Online};
+use crate::app::{folder_name, App, Cropping, Message, Online, Typing};
 use crate::crop;
 use crate::form::{columns, filters, FieldChoice};
 use crate::icons::{icon, Icon};
@@ -36,6 +37,7 @@ type El<'a> = Element<'a, Message>;
 
 pub fn view(app: &App) -> El<'_> {
     let page = match (&app.folder, &app.job) {
+        _ if app.names.open => names_page(app),
         (None, _) => start(app),
         (Some(_), Some(j)) if app.editor.entries.is_empty() && !j.quiet => center(muted("Reading tags…")).into(),
         _ => row![names_pane(app), files_pane(app), form_pane(app)].into(),
@@ -163,6 +165,8 @@ fn top_bar(app: &App) -> El<'_> {
     } else {
         bar = bar.push(space().width(Length::Fill));
     }
+    let names = label_button(Some(Icon::SpellCheck), "Names").style(theme::btn_segment(app.names.open));
+    bar = bar.push(tip(names.on_press(Message::ShowNames(!app.names.open)), "Names of all folders, and their spelling", tooltip::Position::Bottom));
     let (i, tip) = if app.settings.light { (Icon::Moon, "Dark theme") } else { (Icon::Sun, "Light theme") };
     bar = bar.push(icon_button(i, tip, Message::ToggleTheme));
     container(bar).width(Length::Fill).style(theme::sidebar).into()
@@ -279,6 +283,111 @@ fn folder_list(app: &App, m: Mode) -> El<'_> {
     col.push(label_button(Some(Icon::FolderOpen), "Browse…").style(theme::btn_primary).on_press(Message::PickFolder)).into()
 }
 
+// ── The page of known names ───────────────────────────────────────────────────
+
+fn names_page(app: &App) -> El<'_> {
+    let k = theme::t();
+    let p = &app.names;
+    let mut head = row![
+        icon_button(Icon::ArrowLeft, "Back", Message::ShowNames(false)),
+        text("Names").size(TITLE).font(theme::SEMIBOLD),
+        space().width(Length::Fill),
+    ];
+    if p.queue.is_empty() {
+        let n = app.to_check().len();
+        let label = match n {
+            0 => "No new names to check".to_string(),
+            1 => "Check 1 new name online".to_string(),
+            n => format!("Check {n} new names online"),
+        };
+        head = head.push(label_button(Some(Icon::Search), label).style(theme::btn_primary).on_press_maybe((n > 0).then_some(Message::CheckNames)));
+    } else {
+        let done = p.total - p.queue.len();
+        head = head.push(muted(format!("Checking {} of {}", done + 1, p.total)));
+        head = head.push(container(progress_bar(0.0..=p.total as f32, done as f32).girth(4)).width(120));
+        head = head.push(label_button(None, "Stop").style(theme::btn_outline).on_press(Message::StopCheck));
+    }
+    let mut col = column![
+        head.spacing(10).align_y(Alignment::Center),
+        muted(if !p.queue.is_empty() { "This can take a while: Wikipedia allows only about ten lookups a minute. You can go on working meanwhile, or stop and go on later." } else { "Every folder you open adds its names here. They are suggested while you type, each only in its own field. The button looks up the new names of people on Wikipedia, and for music also on MusicBrainz. Nothing is sent unless you press it." }),
+    ]
+    .spacing(12);
+
+    if !p.found.is_empty() || p.respell > 0 {
+        let mut list = Column::new().spacing(6).padding(Padding::ZERO.right(SCROLL_PAD));
+        for (i, (wrong, right)) in p.found.iter().enumerate() {
+            list = list.push(
+                row![
+                    container(line(wrong.as_str(), BODY).color(k.muted_fg)).clip(true).width(Length::Fill),
+                    icon(Icon::ChevronRight, 14.0).color(k.muted_fg),
+                    container(line(right.as_str(), BODY)).clip(true).width(Length::Fill),
+                    label_button(None, "Use").style(theme::btn_outline).on_press(Message::PickSpelling(i, true)),
+                    label_button(None, "Keep mine").style(theme::btn_ghost).on_press(Message::PickSpelling(i, false)),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+        let mut found = Column::new().spacing(8);
+        if !p.found.is_empty() {
+            found = found.push(text("Written differently online").size(BODY).font(theme::MEDIUM));
+            found = found.push(container(scrollable(list).direction(vscroll()).style(theme::scroll)).max_height(240));
+        }
+        if let (Some(f), true) = (&app.folder, p.respell > 0) {
+            let label = format!("Change in {} of {}", count(p.respell), folder_name(f));
+            found = found.push(
+                row![
+                    container(muted("Your picks aren't in the files yet.")).width(Length::Fill),
+                    label_button(Some(Icon::Pencil), label).style(theme::btn_primary).on_press_maybe(app.job.is_none().then_some(Message::Respell)),
+                ]
+                .align_y(Alignment::Center),
+            );
+        }
+        col = col.push(container(found).padding(12).width(Length::Fill).style(theme::muted_box(0.5, theme::R_LG)));
+    }
+
+    let modes = Mode::ALL.map(|m| {
+        label_button(Some(mode_icon(m)), m.name()).style(theme::btn_segment(p.mode == m)).on_press(Message::NamesOf(m)).into()
+    });
+    let fields: Vec<FieldChoice> = known::fields(p.mode).map(|field| FieldChoice { field, mode: p.mode }).collect();
+    let field = pick_list(fields, Some(FieldChoice { field: p.field, mode: p.mode }), |c| Message::NamesIn(c.field))
+        .text_size(13)
+        .padding([5, 9])
+        .width(170)
+        .style(theme::pick)
+        .menu_style(theme::pick_menu);
+    let find = input("Find a name", &p.search, false).on_input(Message::FindKnown);
+    col = col.push(row![Row::with_children(modes), field, find].spacing(8).align_y(Alignment::Center));
+
+    let want = p.search.trim().to_lowercase();
+    let names: Vec<(&str, State)> = app.known.list(p.mode, p.field).filter(|(n, _)| n.to_lowercase().contains(&want)).collect();
+    let person = PEOPLE.contains(&p.field);
+    let list: El = match names.is_empty() {
+        true => center(muted("No names here yet")).into(),
+        false => vlist(names.len(), p.offset, Message::KnownScrolled, move |i| {
+            let (name, state) = names[i];
+            let state = match state {
+                _ if !person => "",
+                State::New if p.found.iter().any(|(wrong, _)| wrong == name) => "pick one above",
+                State::New => "not checked",
+                State::Right => "right",
+                State::Unknown => "not found online",
+            };
+            row![
+                container(line(name.to_string(), BODY)).clip(true).width(Length::Fill),
+                muted(state),
+                small_icon(Icon::X, "Take it off this list (files stay as they are)", Message::ForgetName(name.to_string())),
+            ]
+            .spacing(10)
+            .height(ROW_H)
+            .align_y(Alignment::Center)
+            .into()
+        }),
+    };
+    col = col.push(container(list).height(Length::Fill));
+    container(col.max_width(760)).center_x(Length::Fill).height(Length::Fill).padding(24).into()
+}
+
 // ── Left: names ───────────────────────────────────────────────────────────────
 
 fn names_pane(app: &App) -> El<'_> {
@@ -347,7 +456,10 @@ fn names_pane(app: &App) -> El<'_> {
                 container(
                     column![
                         muted(what),
-                        input("New name", &app.editor.rename_to, false).on_input(Message::RenameTo).on_submit_maybe(go.clone()),
+                        column![
+                            input("New name", &app.editor.rename_to, false).on_input(Message::RenameTo).on_submit_maybe(go.clone()),
+                            matches(app, Typing::Rename),
+                        ],
                         label_button(Some(Icon::Pencil), format!("Rename in {}", count(app.editor.rename_count)))
                             .style(theme::btn_primary)
                             .on_press_maybe(go),
@@ -510,6 +622,9 @@ fn form_pane(app: &App) -> El<'_> {
             return container(column![top, col.padding(14)]).width(FORM_W).height(Length::Fill).style(theme::sidebar).into();
         }
     }
+    if let Some(s) = suggestions(app, n) {
+        col = col.push(s);
+    }
     col = col.push(cover(app));
     if let Some(bar) = listen(app, n) {
         top = top.push(bar);
@@ -655,7 +770,7 @@ fn file_name(app: &App, stem: String) -> El<'_> {
 fn field(app: &App, f: Field) -> El<'_> {
     let edit = app.editor.edits.get(&FieldOrder(f));
     let base = app.editor.shared(f);
-    let edited = edit.is_some();
+    let edited = app.editor.is_edited(f);
     let hint = match (&base, edit) {
         (_, Some(e)) if e.is_empty() => "Will be cleared",
         (Shared::Mixed, _) => "Different values",
@@ -687,9 +802,62 @@ fn field(app: &App, f: Field) -> El<'_> {
             (None, Shared::Mixed) => "",
         };
         let list_hint = if hint.is_empty() && f.kind() == Kind::List { "Separate names with ;" } else { hint };
-        input(list_hint, value, edited).on_input(move |s| Message::Edit(f, s)).on_submit(Message::Save).into()
+        let i = input(list_hint, value, edited).on_input(move |s| Message::Edit(f, s)).on_submit(Message::Save);
+        column![i, matches(app, Typing::Form(f))].into()
     };
     column![head, control].spacing(2).width(Length::Fill).into()
+}
+
+/// Known names for what is being typed in this field.
+fn matches(app: &App, of: Typing) -> El<'_> {
+    let Some((_, list)) = app.matches.as_ref().filter(|(t, _)| *t == of) else { return Column::new().into() };
+    let rows = list.iter().map(|n| {
+        button(container(line(n.as_str(), 13.0)).clip(true))
+            .padding([4, 9])
+            .width(Length::Fill)
+            .style(theme::btn_row(false))
+            .on_press(Message::UseName(n.clone()))
+            .into()
+    });
+    container(Column::with_children(rows)).padding(3).width(Length::Fill).style(theme::muted_box(0.8, theme::R_MD)).into()
+}
+
+/// Tags that look wrong: take the suggestion, or say it's right.
+fn suggestions(app: &App, selected: usize) -> Option<El<'_>> {
+    const SHOWN: usize = 6;
+    let k = theme::t();
+    let all = app.suggestions().count();
+    if all == 0 {
+        return None;
+    }
+    let mut head = row![icon(Icon::Sparkles, 13.0).color(k.primary), text("Suggestions").size(13).font(theme::MEDIUM)];
+    head = head.push(space().width(Length::Fill));
+    if all > 1 {
+        let b = button(text(format!("Use all {all}")).size(SMALL)).padding([2, 8]).style(theme::btn_ghost);
+        head = head.push(b.on_press(Message::AcceptAll));
+    }
+    let mut col = column![head.spacing(6).align_y(Alignment::Center).height(22)].spacing(8);
+    for s in app.suggestions().take(SHOWN) {
+        let mut what = format!("{}: {}", app.editor.mode.label(s.field), s.why.label());
+        if selected > 1 {
+            what = format!("{what}, {}", count(s.files.len()));
+        }
+        let from = if s.from.is_empty() { "(empty)" } else { s.from.as_str() };
+        let value = |s| text(s).size(13).wrapping(text::Wrapping::WordOrGlyph);
+        col = col.push(
+            row![
+                column![muted(what), value(from).color(k.muted_fg), value(s.to.as_str())].spacing(1).width(Length::Fill),
+                small_icon(Icon::Check, "Use the lower one", Message::Accept(s.clone())),
+                small_icon(Icon::X, "It's right as it is", Message::KeepTag(s.clone())),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        );
+    }
+    if all > SHOWN {
+        col = col.push(muted(format!("and {} more", all - SHOWN)));
+    }
+    Some(container(col).padding(10).width(Length::Fill).style(theme::muted_box(0.5, theme::R_LG)).into())
 }
 
 fn small_icon<'a>(i: Icon, tip: &'a str, msg: Message) -> El<'a> {

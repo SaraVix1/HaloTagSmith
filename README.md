@@ -16,6 +16,8 @@ A fast, native tag editor for music, audiobooks and videos, from the same family
 - **Edits are written into the files.** Every change is saved in the file tags themselves, not only in a database.
 - **Listen while editing.** Play the selected song or chapter in the editor, with a position bar, to hear which one it is. Not for Opus files and videos.
 - **File names.** The editor shows the file's name; change it there, or take it from the title. Subtitle files beside a video are renamed with it.
+- **Suggestions.** Tags with odd characters, album artists that differ within one album, and known names while you type, each field with its own.
+- **Names page.** Remembers the names of every folder you open (at most 5000 per field, in one small file). Only when you press its button are new names sent to Wikipedia, and for music to MusicBrainz, to find other spellings; you pick which one is right.
 - **Cover art.** Swap covers per song or per album, from a file, a link, or an online search. New covers become JPEGs of at most 750 × 750 pixels and under 500 KB, as in Halo Music Player. Crop the old or new one at any time (1:1, vertical, horizontal or free). The search lists the films, albums or books of that name with their year and language; pictures load only for the one you pick. It asks free sources one after the other until one knows the name: Apple and MusicBrainz for music, Apple and Open Library for audiobooks, Wikipedia, TVmaze and Apple for video. A film or series that isn't found by name can be found by its IMDb ID (Wikidata and TVmaze know it). With your own free key, video also uses TMDB, which has larger posters and horizontal pictures of films. Only the name, artist or year you search for is sent, and only when you open the search. This product uses the TMDB API but is not endorsed or certified by TMDB.
 - **Undo.** Every save can be undone while the folder is open.
 
@@ -33,7 +35,7 @@ Halo has a small built-in tag editor for a single song or a whole album. Tagsmit
 
 Pure Rust with an Iced UI, to match Halo.
 
-- `crates/tagsmith-core`: everything except the screen, so that another app (Android, say) can be built on it. `editor.rs` is the open folder as the user works on it: filters, selection, typed edits, what Save writes, undo. Around it: scanning, writing tags, renaming, folder watching, video tags (`video/`), covers online and settings. It must not depend on a UI library. Uses `halo-tags` from the Halo repository, pinned to a commit in its `Cargo.toml`.
+- `crates/tagsmith-core`: everything except the screen, so that another app (Android, say) can be built on it. `editor.rs` is the open folder as the user works on it: filters, selection, typed edits, what Save writes, undo. Around it: scanning, writing tags, renaming, folder watching, video tags (`video/`), covers online, suggestions, the names memory and settings. It must not depend on a UI library. Uses `halo-tags` from the Halo repository, pinned to a commit in its `Cargo.toml`.
 - `crates/tagsmith-app`: the desktop app. `app.rs` passes what the user does to the editor and runs the slow work in the background; `view.rs` only draws; `player.rs` plays sound; `settings.rs` says where files live.
 
 ```bash

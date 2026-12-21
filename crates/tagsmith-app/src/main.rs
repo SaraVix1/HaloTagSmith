@@ -21,6 +21,7 @@ fn main() -> iced::Result {
     let folder = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     let boot = move || {
         let mut app = App::new(settings::load());
+        app.known = settings::load_names();
         app.recover();
         let open = folder.clone().map(|f| std::path::absolute(&f).unwrap_or(f));
         (app, open.map_or(iced::Task::none(), |f| iced::Task::done(Message::Open(f, None))))
