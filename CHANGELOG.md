@@ -6,6 +6,11 @@ Add a line under the top heading (the version `dev` carries) with every change a
 
 ## 0.1.1
 
+- Tagsmith is now a working tag editor: open a folder and edit the tags of its music and audiobooks. Every change is written into the files.
+- Filter by any field, tick a group of names (**Similar** finds other spellings) and rename them all at once.
+- Edit any number of selected files together, swap covers for songs or whole albums, and set the title and number of each song or chapter in one list.
+- Undo any save, see changes made outside Tagsmith by themselves, and pick a light or dark theme.
+
 ## 0.1.0
 
 - First preview: an empty Halo Tagsmith window, with installers for Windows, Linux and macOS.

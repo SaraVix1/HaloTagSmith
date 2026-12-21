@@ -1,0 +1,180 @@
+//! The whole path on real files: scan, change, read back, undo, watch.
+//! Formats other than WAV are made with ffmpeg and skipped without it.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc::channel;
+use std::time::Duration;
+
+use tagsmith_core::edit::{self, Change, FRONT_COVER};
+use tagsmith_core::folder::{scan, Progress};
+use tagsmith_core::{watch, Field, Value};
+
+fn wav(path: &Path) {
+    let n = 1600u32;
+    let mut b = Vec::new();
+    b.extend(b"RIFF");
+    b.extend((36 + n).to_le_bytes());
+    b.extend(b"WAVEfmt ");
+    b.extend(16u32.to_le_bytes());
+    b.extend([1, 0, 1, 0]);
+    b.extend(8000u32.to_le_bytes());
+    b.extend(16000u32.to_le_bytes());
+    b.extend([2, 0, 16, 0]);
+    b.extend(b"data");
+    b.extend(n.to_le_bytes());
+    b.resize(b.len() + n as usize, 0);
+    std::fs::write(path, b).unwrap();
+}
+
+fn ffmpeg(path: &Path) -> bool {
+    let mut c = Command::new("ffmpeg");
+    c.args(["-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=d=1"]);
+    if path.extension().is_some_and(|e| e == "m4b") {
+        c.args(["-c:a", "aac", "-f", "mp4"]);
+    }
+    c.arg(path).status().is_ok_and(|s| s.success())
+}
+
+fn text(s: &str) -> Value {
+    Value::Text(Some(s.into()))
+}
+
+fn list(l: &[&str]) -> Value {
+    Value::List(l.iter().map(|s| s.to_string()).collect())
+}
+
+#[test]
+fn change_and_undo_in_every_format() {
+    let dir = tempfile::tempdir().unwrap();
+    let covers = tempfile::tempdir().unwrap();
+    let files: Vec<PathBuf> = ["mp3", "flac", "m4a", "m4b", "ogg", "opus"]
+        .iter()
+        .map(|e| dir.path().join(format!("a.{e}")))
+        .filter(|p| ffmpeg(p))
+        .collect();
+    let png = covers.path().join("new.png");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\nfirst").unwrap();
+    let png2 = covers.path().join("new2.png");
+    std::fs::write(&png2, b"\x89PNG\r\n\x1a\nsecond").unwrap();
+    let pic = |p: &Path| Value::Pictures(vec![(p.to_str().unwrap().into(), FRONT_COVER)]);
+    let progress = Progress::default();
+
+    let make = |fields: Vec<(Field, Value)>| -> Vec<Change> {
+        files.iter().map(|p| Change { path: p.clone(), fields: fields.clone() }).collect()
+    };
+    let first = vec![
+        (Field::Title, text("One")),
+        (Field::Album, text("Book")),
+        (Field::Composers, list(&["Deva", "Raja"])),
+        (Field::Year, Value::Number(Some(1992))),
+        (Field::Narrator, list(&["Kate"])),
+        (Field::Series, text("Wheel")),
+        (Field::Cover, pic(&png)),
+    ];
+    let out = edit::apply(&make(first), covers.path(), &progress);
+    assert_eq!((out.failed.len(), out.undo.len()), (0, files.len()), "{:?}", out.failed);
+    let before = scan(dir.path(), &[], &progress).unwrap();
+    for e in &before {
+        assert_eq!(tagsmith_core::names::of(&e.tags, Field::Composers), ["Deva", "Raja"], "{:?}", e.path);
+    }
+
+    let second = vec![
+        (Field::Title, Value::Text(None)),
+        (Field::Composers, list(&["Ilaiyaraaja"])),
+        (Field::Narrator, list(&["Michael"])),
+        (Field::Year, Value::Number(Some(2001))),
+        (Field::Cover, pic(&png2)),
+    ];
+    let out = edit::apply(&make(second), covers.path(), &progress);
+    assert!(out.failed.is_empty(), "{:?}", out.failed);
+    let after = scan(dir.path(), &before, &progress).unwrap();
+    for e in &after {
+        assert_eq!(e.tags.title, None, "{:?}", e.path);
+        assert_eq!(e.tags.album.as_deref(), Some("Book"), "{:?}", e.path);
+        assert_eq!(e.tags.composers, ["Ilaiyaraaja"], "{:?}", e.path);
+        assert_eq!(e.tags.narrator, ["Michael"], "{:?}", e.path);
+        assert!(edit::cover(&e.path).unwrap().ends_with(b"second"), "{:?}", e.path);
+    }
+
+    let back = edit::apply(&out.undo, covers.path(), &progress);
+    assert!(back.failed.is_empty(), "{:?}", back.failed);
+    let undone = scan(dir.path(), &after, &progress).unwrap();
+    for (a, b) in before.iter().zip(&undone) {
+        assert_eq!(a.tags, b.tags, "{:?}", a.path);
+        assert!(edit::cover(&b.path).unwrap().ends_with(b"first"), "{:?}", b.path);
+    }
+}
+
+#[test]
+fn one_bad_file_does_not_stop_the_rest_or_get_half_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = dir.path().join("good.wav");
+    let other = dir.path().join("other.wav");
+    wav(&good);
+    wav(&other);
+    let gone = dir.path().join("gone.wav");
+    let change = |p: &PathBuf, fields| Change { path: p.clone(), fields };
+    let out = edit::apply(
+        &[
+            change(&gone, vec![(Field::Title, text("T"))]),
+            change(&other, vec![(Field::Title, text("T")), (Field::Narrator, list(&["N"]))]),
+            change(&good, vec![(Field::Title, text("T"))]),
+        ],
+        dir.path(),
+        &Progress::default(),
+    );
+    let failed: Vec<_> = out.failed.iter().map(|(p, _)| p.clone()).collect();
+    assert_eq!(failed, [gone, other.clone()]);
+    assert_eq!(out.undo.len(), 1);
+    let entries = scan(dir.path(), &[], &Progress::default()).unwrap();
+    let title = |p: &PathBuf| entries.iter().find(|e| e.path == *p).unwrap().tags.title.clone();
+    assert_eq!((title(&good).as_deref(), title(&other)), (Some("T"), None));
+
+    // Nothing to change: the file isn't written and there is nothing to undo.
+    let stamp = entries.iter().find(|e| e.path == good).unwrap().stamp;
+    let out = edit::apply(&[change(&good, vec![(Field::Title, text("T"))])], dir.path(), &Progress::default());
+    assert!(out.undo.is_empty() && out.failed.is_empty());
+    assert_eq!(tagsmith_core::folder::Stamp::of(&good), Some(stamp));
+}
+
+#[test]
+fn rescan_reads_only_what_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    wav(&dir.path().join("a.wav"));
+    wav(&dir.path().join("sub/b.wav"));
+    std::fs::write(dir.path().join("notes.txt"), "x").unwrap();
+    std::fs::write(dir.path().join("broken.flac"), "not audio").unwrap();
+    // As if they had been there for a while (see `Stamp::settled`).
+    let old = std::time::SystemTime::now() - Duration::from_secs(60);
+    for f in ["a.wav", "sub/b.wav", "broken.flac"] {
+        std::fs::File::options().write(true).open(dir.path().join(f)).unwrap().set_modified(old).unwrap();
+    }
+    let p = Progress::default();
+    let first = scan(dir.path(), &[], &p).unwrap();
+    assert_eq!(first.len(), 3);
+    assert!(first.iter().find(|e| e.ext() == "flac").unwrap().error.is_some());
+
+    std::fs::remove_file(dir.path().join("a.wav")).unwrap();
+    wav(&dir.path().join("c.wav"));
+    let second = scan(dir.path(), &first, &p).unwrap();
+    assert_eq!(p.total.load(std::sync::atomic::Ordering::Relaxed), 1);
+    let names: Vec<_> = second.iter().map(|e| e.file_name()).collect();
+    assert_eq!(names, ["broken.flac", "c.wav", "b.wav"]);
+    assert!(scan(&dir.path().join("nope"), &[], &p).is_err());
+}
+
+#[test]
+fn watcher_reports_outside_changes_but_not_reading() {
+    let dir = tempfile::tempdir().unwrap();
+    wav(&dir.path().join("a.wav"));
+    let (tx, rx) = channel();
+    let _w = watch::start(dir.path(), move || tx.send(()).is_ok()).unwrap();
+    std::fs::read(dir.path().join("a.wav")).unwrap();
+    assert!(rx.recv_timeout(Duration::from_millis(1500)).is_err(), "reading is not a change");
+    wav(&dir.path().join("b.wav"));
+    wav(&dir.path().join("c.wav"));
+    rx.recv_timeout(Duration::from_secs(10)).expect("no change reported");
+    assert!(rx.recv_timeout(Duration::from_millis(1500)).is_err(), "one report for a burst");
+}

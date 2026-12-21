@@ -1,0 +1,53 @@
+//! Lucide icons (ISC license, https://lucide.dev) from the bundled icon font, so
+//! an icon takes the colour of the text around it.
+
+use iced::widget::{text, Text};
+use iced::Font;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+    BookHeadphones,
+    Check,
+    ChevronDown,
+    ChevronRight,
+    ChevronUp,
+    CircleAlert,
+    Eraser,
+    Folder,
+    FolderOpen,
+    ImageOff,
+    ListOrdered,
+    Moon,
+    Music,
+    Pencil,
+    RotateCcw,
+    Sparkles,
+    Sun,
+    Trash2,
+    X,
+}
+
+pub fn icon<'a>(i: Icon, size: f32) -> Text<'a> {
+    let glyph = match i {
+        Icon::BookHeadphones => '\u{e547}',
+        Icon::Check => '\u{e06c}',
+        Icon::ChevronDown => '\u{e06d}',
+        Icon::ChevronRight => '\u{e06f}',
+        Icon::ChevronUp => '\u{e070}',
+        Icon::CircleAlert => '\u{e077}',
+        Icon::Eraser => '\u{e28f}',
+        Icon::Folder => '\u{e0d7}',
+        Icon::FolderOpen => '\u{e247}',
+        Icon::ImageOff => '\u{e1c0}',
+        Icon::ListOrdered => '\u{e1d1}',
+        Icon::Moon => '\u{e11e}',
+        Icon::Music => '\u{e122}',
+        Icon::Pencil => '\u{e1f9}',
+        Icon::RotateCcw => '\u{e148}',
+        Icon::Sparkles => '\u{e412}',
+        Icon::Sun => '\u{e178}',
+        Icon::Trash2 => '\u{e18e}',
+        Icon::X => '\u{e1b2}',
+    };
+    text(glyph).font(Font::with_name("lucide")).size(size).line_height(1.0)
+}

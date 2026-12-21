@@ -1,0 +1,292 @@
+//! What the app does with messages, on real WAV files. Background work is run
+//! in place by `settle`.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use iced::keyboard::Modifiers;
+use tagsmith_core::edit::{self, Change};
+use tagsmith_core::folder::{scan, FieldOrder, Progress};
+use tagsmith_core::{Field, Value};
+
+use crate::app::{App, Message, Written};
+use crate::form::{Mode, Shared};
+use crate::settings::Settings;
+
+fn wav(path: &Path, fields: Vec<(Field, Value)>) {
+    let n = 1600u32;
+    let mut b = Vec::new();
+    b.extend(b"RIFF");
+    b.extend((36 + n).to_le_bytes());
+    b.extend(b"WAVEfmt ");
+    b.extend(16u32.to_le_bytes());
+    b.extend([1, 0, 1, 0]);
+    b.extend(8000u32.to_le_bytes());
+    b.extend(16000u32.to_le_bytes());
+    b.extend([2, 0, 16, 0]);
+    b.extend(b"data");
+    b.extend(n.to_le_bytes());
+    b.resize(b.len() + n as usize, 0);
+    std::fs::write(path, b).unwrap();
+    let out = edit::apply(&[Change { path: path.into(), fields }], path.parent().unwrap(), &Progress::default());
+    assert!(out.failed.is_empty());
+}
+
+fn text(s: &str) -> Value {
+    Value::Text(Some(s.into()))
+}
+
+fn list(s: &str) -> Value {
+    Value::List(vec![s.into()])
+}
+
+struct Run {
+    app: App,
+    dir: tempfile::TempDir,
+}
+
+impl Run {
+    /// a: Raja, b: "Raja, Deva", c: Ilaiyaraaja, book.
+    fn new() -> Run {
+        let dir = tempfile::tempdir().unwrap();
+        let song = |name: &str, title: &str, composer: &str| {
+            let fields = vec![(Field::Title, text(title)), (Field::Album, text("Hits")), (Field::Composers, list(composer))];
+            wav(&dir.path().join(name), fields);
+        };
+        song("a.wav", "One", "Raja");
+        song("b.wav", "Two", "Raja, Deva");
+        song("c.wav", "Three", "Ilaiyaraaja");
+        wav(&dir.path().join("d.wav"), vec![(Field::Album, text("Dune")), (Field::Genres, list("Audiobook"))]);
+        let mut r = Run { app: App::new(Settings::default()), dir };
+        r.send(Message::Open(r.dir.path().into()));
+        r
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// Send a message, then finish the scan it started.
+    fn send(&mut self, m: Message) {
+        let _ = self.app.update(m);
+        self.settle();
+    }
+
+    fn settle(&mut self) {
+        while self.app.job.as_ref().is_some_and(|j| j.label == "Reading") {
+            let root = self.app.folder.clone().unwrap();
+            let entries = scan(&root, &self.app.entries, &Progress::default());
+            let _ = self.app.update(Message::Scanned(root, entries));
+        }
+    }
+
+    /// Carry out the write that `m` starts.
+    fn write(&mut self, m: Message, changes: Vec<Change>) {
+        let _ = self.app.update(m);
+        assert!(self.app.job.as_ref().is_some_and(|j| j.label == "Saving"), "{:?}", self.app.note);
+        let out = edit::apply(&changes, self.dir.path(), &Progress::default());
+        self.send(Message::Saved(Written::Edit("x".into()), out));
+    }
+
+    fn select(&mut self, names: &[&str]) {
+        self.app.selected = names.iter().map(|n| self.path(n)).collect::<BTreeSet<_>>();
+        self.send(Message::Search(String::new()));
+    }
+
+    fn shown(&self) -> Vec<String> {
+        self.app.shown.iter().map(|i| self.app.entries[*i].file_name()).collect()
+    }
+}
+
+fn change(path: PathBuf, f: Field, v: Value) -> Change {
+    Change { path, fields: vec![(f, v)] }
+}
+
+#[test]
+fn opens_and_splits_music_from_books() {
+    let mut r = Run::new();
+    assert_eq!(r.shown(), ["a.wav", "b.wav", "c.wav"]);
+    r.send(Message::SetMode(Mode::Books));
+    assert_eq!((r.shown(), r.app.filter_field), (vec!["d.wav".to_string()], Field::Album));
+}
+
+#[test]
+fn ticking_names_filters_and_renames() {
+    let mut r = Run::new();
+    r.send(Message::NameClicked("Raja".into()));
+    assert_eq!(r.shown(), ["a.wav", "b.wav"]);
+    assert_eq!((r.app.rename_to.as_str(), r.app.rename_count), ("Raja", 0));
+    r.send(Message::RenameTo("Ilaiyaraaja".into()));
+    assert_eq!(r.app.rename_count, 2);
+    let to = vec![
+        change(r.path("a.wav"), Field::Composers, list("Ilaiyaraaja")),
+        change(r.path("b.wav"), Field::Composers, list("Ilaiyaraaja, Deva")),
+    ];
+    r.write(Message::Rename, to);
+    // "Raja" is gone, so its tick is too: everything shows again.
+    assert!(r.app.filters.is_empty());
+    assert_eq!(r.shown().len(), 3);
+    assert_eq!(r.app.undo.len(), 1);
+    assert!(!r.app.names_shown.iter().any(|(n, _)| n == "Raja"));
+}
+
+#[test]
+fn shift_click_picks_ranges_and_ctrl_adds() {
+    let mut r = Run::new();
+    r.send(Message::RowClicked(0));
+    r.send(Message::Modifiers(Modifiers::SHIFT));
+    r.send(Message::RowClicked(2));
+    assert_eq!(r.app.selected.len(), 3);
+    r.send(Message::Modifiers(Modifiers::COMMAND));
+    r.send(Message::RowClicked(1));
+    assert_eq!(r.app.selected.len(), 2);
+    r.send(Message::Modifiers(Modifiers::default()));
+    r.send(Message::RowClicked(1));
+    assert_eq!(r.app.selected, BTreeSet::from([r.path("b.wav")]));
+}
+
+#[test]
+fn mixed_fields_change_only_when_asked() {
+    let mut r = Run::new();
+    r.select(&["a.wav", "b.wav"]);
+    assert_eq!(r.app.shared(Field::Composers), Shared::Mixed);
+    assert_eq!(r.app.shared(Field::Album), Shared::Same("Hits".into()));
+    r.send(Message::Edit(Field::Composers, "x".into()));
+    r.send(Message::Edit(Field::Composers, "".into()));
+    assert!(!r.app.dirty(), "typing and deleting leaves mixed values alone");
+    r.send(Message::ClearField(Field::Composers));
+    assert_eq!(r.app.edits.get(&FieldOrder(Field::Composers)).map(String::as_str), Some(""));
+    r.send(Message::RevertField(Field::Composers));
+    r.send(Message::Edit(Field::Album, "New".into()));
+    r.send(Message::Edit(Field::Album, "Hits".into()));
+    assert!(!r.app.dirty(), "typing the old value back is no edit");
+}
+
+#[test]
+fn unsaved_edits_are_never_lost_or_applied_to_other_files() {
+    let mut r = Run::new();
+    r.select(&["a.wav"]);
+    r.send(Message::Edit(Field::Album, "New".into()));
+    r.send(Message::RowClicked(2));
+    assert!(r.app.asking.is_some());
+    assert_eq!(r.app.selected, BTreeSet::from([r.path("a.wav")]));
+    r.send(Message::Stay);
+    assert!(r.app.asking.is_none() && r.app.dirty());
+
+    // Save, then go on to the row that was clicked.
+    r.send(Message::RowClicked(2));
+    let to = vec![change(r.path("a.wav"), Field::Album, text("New"))];
+    r.write(Message::SaveAndGo, to);
+    assert!(!r.app.dirty());
+    assert_eq!(r.app.selected, BTreeSet::from([r.path("c.wav")]));
+
+    r.send(Message::Edit(Field::Album, "Other".into()));
+    r.send(Message::RowClicked(0));
+    r.send(Message::DiscardAndGo);
+    assert!(!r.app.dirty());
+    assert_eq!(r.app.shared(Field::Album), Shared::Same("New".into()));
+}
+
+#[test]
+fn outside_changes_show_up_and_keep_typed_edits() {
+    let mut r = Run::new();
+    r.select(&["a.wav"]);
+    r.send(Message::Edit(Field::Album, "Mine".into()));
+    wav(&r.path("e.wav"), vec![(Field::Title, text("Five"))]);
+    let c = change(r.path("a.wav"), Field::Title, text("Changed outside"));
+    edit::apply(&[c], r.dir.path(), &Progress::default());
+    r.send(Message::FolderChanged);
+    assert_eq!(r.shown().len(), 4);
+    assert_eq!(r.app.shared(Field::Title), Shared::Same("Changed outside".into()));
+    assert_eq!(r.app.edits.get(&FieldOrder(Field::Album)).map(String::as_str), Some("Mine"));
+
+    // The file goes away: its edits must not land on another one.
+    std::fs::remove_file(r.path("a.wav")).unwrap();
+    r.send(Message::FolderChanged);
+    assert!(!r.app.dirty() && r.app.selected.is_empty() && r.app.note.is_some());
+}
+
+#[test]
+fn a_value_that_does_not_fit_saves_nothing() {
+    let mut r = Run::new();
+    r.select(&["a.wav", "b.wav"]);
+    for bad in ["19x", "7"] {
+        r.send(Message::Edit(Field::Year, bad.into()));
+        r.send(Message::Save);
+        assert!(r.app.job.is_none() && r.app.dirty(), "{bad}");
+        assert!(r.app.note.as_ref().is_some_and(|(_, error)| *error), "{bad}");
+    }
+}
+
+#[test]
+fn numbers_rows_and_whole_album_covers() {
+    let mut r = Run::new();
+    r.select(&["a.wav", "c.wav"]);
+    r.send(Message::NumberRows);
+    let track = |r: &Run, n: &str| r.app.row_edits.get(&(r.path(n), FieldOrder(Field::Track))).cloned();
+    assert_eq!((track(&r, "a.wav").as_deref(), track(&r, "c.wav").as_deref()), (Some("1"), Some("2")));
+    r.send(Message::WholeAlbum(true));
+    // Same album, not selected; the book isn't part of it.
+    assert_eq!(r.app.album_mates(), [r.path("b.wav")]);
+}
+
+#[test]
+fn a_save_during_a_scan_waits_for_it() {
+    let mut r = Run::new();
+    r.select(&["a.wav"]);
+    r.send(Message::Edit(Field::Album, "New".into()));
+    let _ = r.app.update(Message::FolderChanged);
+    let _ = r.app.update(Message::Save);
+    assert_eq!(r.app.job.as_ref().map(|j| j.label), Some("Reading"));
+    r.settle();
+    assert_eq!(r.app.job.as_ref().map(|j| j.label), Some("Saving"));
+}
+
+#[test]
+fn sorting_puts_empty_values_last_both_ways() {
+    let mut r = Run::new();
+    let c = change(r.path("b.wav"), Field::Track, Value::Number(Some(10)));
+    let d = change(r.path("c.wav"), Field::Track, Value::Number(Some(9)));
+    edit::apply(&[c, d], r.dir.path(), &Progress::default());
+    r.send(Message::FolderChanged);
+    r.send(Message::SortBy(Field::Track));
+    assert_eq!(r.shown(), ["c.wav", "b.wav", "a.wav"]);
+    r.send(Message::SortBy(Field::Track));
+    assert_eq!(r.shown(), ["b.wav", "c.wav", "a.wav"]);
+}
+
+#[test]
+fn an_undo_that_fails_can_be_tried_again() {
+    let mut r = Run::new();
+    let c = |n: &str| change(r.path(n), Field::Title, text("Old"));
+    let step = vec![c("a.wav"), c("gone.wav")];
+    r.app.undo.push(("x".into(), step.clone()));
+    let _ = r.app.update(Message::Undo);
+    let out = edit::apply(&step, r.dir.path(), &Progress::default());
+    r.send(Message::Saved(Written::Undo("x".into(), step.clone()), out));
+    assert_eq!(r.app.undo.last().map(|(_, c)| c.clone()), Some(step[1..].to_vec()));
+    assert_eq!(r.app.failed.len(), 1);
+}
+
+#[test]
+fn saves_exactly_what_the_form_shows() {
+    let mut r = Run::new();
+    let picture = r.path("cover.jpg"); // really a PNG: the content decides
+    std::fs::write(&picture, b"\x89PNG\r\n\x1a\nart").unwrap();
+    r.select(&["a.wav", "b.wav"]);
+    r.send(Message::Edit(Field::Artists, "Singer A; Singer B".into()));
+    r.send(Message::EditRow(r.path("b.wav"), Field::Title, "Second".into()));
+    r.send(Message::CoverPicked(edit::stage_cover(&picture, &r.path("staged"))));
+    r.send(Message::WholeAlbum(true));
+    let changes = r.app.changes().unwrap();
+    r.write(Message::Save, changes);
+    assert!(!r.app.dirty() && r.app.failed.is_empty());
+    let tags = |r: &Run, n: &str| r.app.entries.iter().find(|e| e.path == r.path(n)).unwrap().tags.clone();
+    let (a, b, c) = (tags(&r, "a.wav"), tags(&r, "b.wav"), tags(&r, "c.wav"));
+    assert_eq!((a.title.as_deref(), b.title.as_deref()), (Some("One"), Some("Second")));
+    assert_eq!((a.artists.len(), b.artists.len(), c.artists.len()), (2, 2, 0));
+    assert_eq!(b.composers, ["Raja, Deva"], "untouched fields stay");
+    let has_cover = |n: &str| edit::cover(&r.path(n)).is_some();
+    assert_eq!(["a.wav", "b.wav", "c.wav", "d.wav"].map(has_cover), [true, true, true, false]);
+    assert!(edit::stage_cover(&r.path("a.wav"), r.dir.path()).is_err(), "not a picture");
+}
