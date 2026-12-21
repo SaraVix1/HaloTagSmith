@@ -552,6 +552,15 @@ fn form_pane(app: &App) -> El<'_> {
     }
     let mut bottom = Column::new();
     if app.mode == Mode::Video {
+        let n = app.following();
+        if n > 0 {
+            let label = match n {
+                1 => "Change the title in 1 audio or subtitle name too".to_string(),
+                n => format!("Change the title in {n} audio and subtitle names too"),
+            };
+            let b = checkbox(app.tracks_follow).label(label).on_toggle(Message::TracksFollow).size(16).text_size(SMALL);
+            bottom = bottom.push(container(b).padding(Padding::new(14.0).bottom(0)));
+        }
         bottom = bottom.push(save_choice(app));
     }
     container(column![body.height(Length::Fill), bottom.push(foot)]).width(FORM_W).style(theme::sidebar).into()
@@ -568,6 +577,9 @@ fn field(app: &App, f: Field) -> El<'_> {
     };
     let mut head = row![muted(app.mode.label(f))].align_y(Alignment::Center).height(20);
     head = head.push(space().width(Length::Fill));
+    if f == Field::Title && app.file_title().is_some() {
+        head = head.push(small_icon(Icon::Film, "Use the file name", Message::TitleFromFile));
+    }
     if edited {
         head = head.push(small_icon(Icon::RotateCcw, "Undo this edit", Message::RevertField(f)));
     } else if base == Shared::Mixed {
@@ -664,9 +676,11 @@ fn tracks(app: &App) -> El<'_> {
         }
         let edit = app.track_edits.get(&t.id);
         let hint = if name.is_none() { "Different names" } else { "No name" };
-        let value = edit.cloned().or(name).unwrap_or_default();
+        let follows = if edit.is_none() { app.followed_name(t.id) } else { None };
+        let edited = edit.is_some() || follows.is_some();
+        let value = edit.cloned().or(follows).or(name).unwrap_or_default();
         let id = t.id;
-        let field = input(hint, &value, edit.is_some()).on_input(move |s| Message::EditTrack(id, s)).on_submit(Message::Save);
+        let field = input(hint, &value, edited).on_input(move |s| Message::EditTrack(id, s)).on_submit(Message::Save);
         col = col.push(column![container(line(label, SMALL).color(theme::t().muted_fg)).clip(true), field].spacing(4));
     }
     col.into()

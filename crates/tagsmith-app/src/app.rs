@@ -101,6 +101,10 @@ pub enum Message {
     WholeAlbum(bool),
     CoverLoaded(u64, Option<image::Handle>, bool),
     EditTrack(u64, String),
+    /// Whether track names follow a changed title.
+    TracksFollow(bool),
+    /// Title = the file's name.
+    TitleFromFile,
     SaveDirectly(bool),
 
     // Renaming the files of a book.
@@ -290,6 +294,8 @@ pub struct App {
     pub whole_album: bool,
     /// New names of video tracks, by track number.
     pub track_edits: BTreeMap<u64, String>,
+    /// The old title in the other track names changes with the title.
+    pub tracks_follow: bool,
     pub renaming: Option<Renaming>,
     pub online: Option<Online>,
     pub searches: u64,
@@ -354,6 +360,7 @@ impl App {
             cover_edit: None,
             whole_album: false,
             track_edits: BTreeMap::new(),
+            tracks_follow: true,
             renaming: None,
             online: None,
             searches: 0,
@@ -878,10 +885,18 @@ impl App {
                 let old = self.tracks().and_then(|t| t.into_iter().find(|(t, _)| t.id == id)).and_then(|(_, n)| n);
                 // As with fields: typing the old name back, or emptying
                 // differing ones, is no edit.
-                match old.unwrap_or_default() == name {
+                // Typed back though the title changed: the name must stay.
+                let follows = self.targets().any(|e| e.tracks.iter().any(|t| t.id == id && self.followed(e, t).is_some()));
+                match !follows && old.unwrap_or_default() == name {
                     true => self.track_edits.remove(&id),
                     false => self.track_edits.insert(id, name),
                 };
+            }
+            Message::TracksFollow(on) => self.tracks_follow = on,
+            Message::TitleFromFile => {
+                if let Some(name) = self.file_title() {
+                    return self.update(Message::Edit(Field::Title, name));
+                }
             }
             Message::SaveDirectly(on) => {
                 self.settings.video_direct = on;
@@ -1176,8 +1191,12 @@ impl App {
                     fields.push((f, names::from_text(f, text)?));
                 }
             }
-            let has = |id: &u64| e.tracks.iter().any(|t| t.id == *id);
-            let tracks = self.track_edits.iter().filter(|(id, _)| has(id)).map(|(id, n)| (*id, n.trim().to_string())).collect();
+            let named = |t: &Track| match self.track_edits.get(&t.id) {
+                Some(n) => Some((t.id, n.trim().to_string())),
+                None if self.tracks_follow => self.followed(e, t).map(|n| (t.id, n)),
+                None => None,
+            };
+            let tracks = e.tracks.iter().filter_map(named).filter(|(id, n)| !e.tracks.iter().any(|t| t.id == *id && t.name == *n)).collect();
             out.push(Change { path: e.path.clone(), fields, tracks, rename: None });
         }
         if let Some(c) = &self.cover_edit {
@@ -1226,6 +1245,7 @@ impl App {
         self.row_edits.clear();
         self.cover_edit = None;
         self.track_edits.clear();
+        self.tracks_follow = true;
         self.reset_description();
     }
 
@@ -1331,6 +1351,45 @@ impl App {
 
     pub fn shared(&self, f: Field) -> Shared {
         self.form.iter().find(|(g, _)| *g == f).map_or(Shared::Same(String::new()), |(_, s)| s.clone())
+    }
+
+    /// The name a track gets because it holds the title being changed (or the
+    /// file's name).
+    fn followed(&self, e: &Entry, t: &Track) -> Option<String> {
+        if self.mode != Mode::Video || !matches!(t.kind, TrackKind::Audio | TrackKind::Subtitle) {
+            return None;
+        }
+        let row = self.row_edits.get(&(e.path.clone(), FieldOrder(Field::Title)));
+        let new = row.or_else(|| self.edits.get(&FieldOrder(Field::Title)))?;
+        let stem = e.path.file_stem().map(|s| s.to_string_lossy().into_owned());
+        let mut old: Vec<String> = e.tags.title.clone().into_iter().chain(stem).collect();
+        old.sort_by_key(|o| std::cmp::Reverse(o.len()));
+        old.iter().find_map(|o| names::retitle(&t.name, o, new))
+    }
+
+    /// How many track names the changed title is in.
+    pub fn following(&self) -> usize {
+        self.targets().map(|e| e.tracks.iter().filter(|t| !self.track_edits.contains_key(&t.id) && self.followed(e, t).is_some()).count()).sum()
+    }
+
+    /// What the form shows for a track not typed in: its new name when that
+    /// follows the title. `None` = no change, or not the same in all files.
+    pub fn followed_name(&self, id: u64) -> Option<String> {
+        if !self.tracks_follow {
+            return None;
+        }
+        let mut all = self.targets().map(|e| self.followed(e, e.tracks.iter().find(|t| t.id == id)?));
+        let first = all.next()??;
+        all.all(|n| n.as_ref() == Some(&first)).then_some(first)
+    }
+
+    /// The one selected video's file name, unless that is its title already.
+    pub fn file_title(&self) -> Option<String> {
+        let mut files = self.targets();
+        let e = files.next().filter(|_| self.mode == Mode::Video && files.next().is_none())?;
+        let name = e.path.file_stem()?.to_str()?.to_string();
+        let title = self.edits.get(&FieldOrder(Field::Title)).or(e.tags.title.as_ref());
+        (title != Some(&name)).then_some(name)
     }
 
     /// Audio and subtitle tracks of the selected videos with their name (`None`

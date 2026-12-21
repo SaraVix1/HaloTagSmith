@@ -179,6 +179,36 @@ pub fn from_text(field: Field, s: &str) -> Result<Value, String> {
     })
 }
 
+/// `text` with the title `old` in it replaced by `new`: "Don - Tamil" → "Don 2 -
+/// Tamil". `None` when it isn't there as whole words, or `new` already is.
+pub fn retitle(text: &str, old: &str, new: &str) -> Option<String> {
+    let (old, new) = (old.trim(), new.trim());
+    if old.is_empty() || new.is_empty() || old == new || find_words(text, new).is_some() && new.len() > old.len() {
+        return None;
+    }
+    let (from, to) = find_words(text, old)?;
+    // "I" or "96" can mean anything in "96 kHz": only as the leading title.
+    if old.chars().count() < 3 || old.chars().all(|c| c.is_ascii_digit()) {
+        let rest = text[to..].trim_start();
+        if from != 0 || !(rest.is_empty() || rest.starts_with(['-', '–', '—', ':', '|', '(', '[', '.', '_'])) {
+            return None;
+        }
+    }
+    Some(format!("{}{new}{}", &text[..from], &text[to..]))
+}
+
+/// Where `what` stands in `text` as whole words, in capitals or not.
+fn find_words(text: &str, what: &str) -> Option<(usize, usize)> {
+    let same = |a: char, b: char| a == b || a.to_lowercase().eq(b.to_lowercase());
+    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    text.char_indices().map(|(i, _)| i).find_map(|i| {
+        let mut rest = text[i..].chars();
+        let hit = what.chars().all(|w| rest.next().is_some_and(|c| same(c, w)));
+        let to = text.len() - rest.as_str().len();
+        (hit && !word(text[..i].chars().next_back()) && !word(rest.next())).then_some((i, to))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,6 +223,21 @@ mod tests {
             Value::List(l) => l,
             _ => panic!(),
         })
+    }
+
+    #[test]
+    fn titles_inside_other_names() {
+        let r = |t, o, n| retitle(t, o, n);
+        assert_eq!(r("don - Tamil 5.1", "Don", "Don 2").as_deref(), Some("Don 2 - Tamil 5.1"));
+        assert_eq!(r("Tamil (Old Name)", "Old Name", "நாயகன்").as_deref(), Some("Tamil (நாயகன்)"));
+        assert_eq!(r("நாயகன் - Forced", "நாயகன்", "Nayakan").as_deref(), Some("Nayakan - Forced"));
+        assert_eq!(r("London - Tamil", "Don", "X"), None, "part of a word");
+        assert_eq!(r("Don 2 - Tamil", "Don", "Don 2"), None, "there already");
+        assert_eq!(r("Tamil", "Don", "X"), None);
+        assert_eq!(r("Don - Tamil", "Don", ""), None);
+        assert_eq!(r("AAC 96 kHz", "96", "X"), None);
+        assert_eq!(r("96 kHz", "96", "X"), None);
+        assert_eq!(r("96 - Tamil", "96", "Ninety Six").as_deref(), Some("Ninety Six - Tamil"));
     }
 
     #[test]

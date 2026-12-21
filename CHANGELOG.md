@@ -13,6 +13,7 @@ Add a line under the top heading (the version `dev` carries) with every change a
 - Drag the dividers in the list's header to resize columns (double-click one to reset); the widths are remembered.
 - Start by choosing Music, Audiobooks or Video. Each has its own list of folders opened before; × takes one off the list, and Browse opens another.
 - Edit the tags of videos (MKV, WebM, MP4, M4V, MOV) and the names of their audio and subtitle tracks. Picture and sound stay exactly as they are. Save through a checked copy, or directly in the file.
+- Change a video's title and the same words in its audio and subtitle names change with it. You see the new names first, can type others, or untick it. One click takes the file's name as the title.
 - **Rename files…** names all files of an audiobook by one pattern with their number, and sets the chapter titles and numbers to match.
 - Find covers and posters online: choose the right film, album or book from a list with year and language, then its picture. Or paste the link of a picture or of a page that shows one.
 - A poster attached to an MKV under any name is shown, kept and replaced as its cover.

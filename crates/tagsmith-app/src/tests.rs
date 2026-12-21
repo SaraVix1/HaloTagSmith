@@ -432,3 +432,39 @@ fn a_cover_found_online_becomes_a_normal_cover_edit() {
     r.send(Message::OnlinePicked(late, Ok(cover)));
     assert!(!r.app.dirty());
 }
+
+#[test]
+fn track_names_follow_the_title() {
+    use tagsmith_core::video::{Track, TrackKind};
+    let mut r = Run::new();
+    r.select(&["a.wav"]);
+    r.app.mode = Mode::Video;
+    let track = |id, kind, name: &str| Track { id, kind, language: String::new(), codec: String::new(), name: name.into() };
+    let path = r.path("a.wav");
+    let e = r.app.entries.iter_mut().find(|e| e.path == path).unwrap();
+    e.tags.title = Some("Old Name".into());
+    e.tracks = vec![
+        track(1, TrackKind::Audio, "Old Name - Tamil"),
+        track(2, TrackKind::Audio, "Commentary"),
+        track(3, TrackKind::Subtitle, "Old Name - English"),
+    ];
+    let names = |r: &Run| r.app.changes().unwrap().first().map(|c| c.tracks.clone()).unwrap_or_default();
+    let owned = |l: &[(u64, &str)]| l.iter().map(|(i, n)| (*i, n.to_string())).collect::<Vec<_>>();
+    let _ = r.app.update(Message::Edit(Field::Title, "New".into()));
+    assert_eq!(r.app.following(), 2);
+    assert_eq!(names(&r), owned(&[(1, "New - Tamil"), (3, "New - English")]));
+    assert_eq!(r.app.followed_name(3).as_deref(), Some("New - English"));
+    // Typed by hand wins, also the old name typed back.
+    let _ = r.app.update(Message::EditTrack(1, "Mine".into()));
+    let _ = r.app.update(Message::EditTrack(3, "Old Name - English".into()));
+    assert_eq!(names(&r), owned(&[(1, "Mine")]));
+    r.app.track_edits.clear();
+    let _ = r.app.update(Message::TracksFollow(false));
+    assert_eq!(names(&r), []);
+    let _ = r.app.update(Message::Discard);
+    assert!(r.app.tracks_follow && !r.app.dirty());
+    // The file's name as the title.
+    let _ = r.app.update(Message::TitleFromFile);
+    assert_eq!(names(&r), owned(&[(1, "a - Tamil"), (3, "a - English")]));
+    assert_eq!(r.app.file_title(), None);
+}
