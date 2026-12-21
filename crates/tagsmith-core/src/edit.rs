@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use halo_tags::{Field, Value};
 
+use crate::dates;
 use crate::folder::{ext, Progress};
 
 /// New values for one file.
@@ -94,7 +95,7 @@ fn apply_one(c: &Change, covers: &Path) -> Result<Option<Change>, String> {
         return Err("The file is read-only.".into());
     }
     // The old values come from the file, not from what the list showed.
-    let now = halo_tags::read(path)?;
+    let now = dates::reading(path, halo_tags::read)?;
     let mut new = Vec::new();
     let mut old = Vec::new();
     for (f, v) in &c.fields {
@@ -113,6 +114,7 @@ fn apply_one(c: &Change, covers: &Path) -> Result<Option<Change>, String> {
     if new.is_empty() {
         return Ok(None);
     }
+    dates::repair(&c.path)?;
     halo_tags::write(path, &new)?;
     Ok(Some(Change { path: c.path.clone(), fields: old }))
 }
@@ -129,7 +131,7 @@ fn is_empty(v: &Value) -> bool {
 /// Copy the file's cover pictures into `dir`, for the undo.
 fn keep_cover(path: &str, dir: &Path) -> Result<Value, String> {
     let mut kept = Vec::new();
-    for p in halo_tags::read_cover(path)? {
+    for p in dates::reading(path, halo_tags::read_cover)? {
         let file = store(p.data(), dir).map_err(|e| format!("Can't keep the old cover for undo: {e}"))?;
         kept.push((file.to_string_lossy().into_owned(), p.pic_type().as_u8()));
     }
@@ -177,7 +179,7 @@ pub fn hash(data: &[u8]) -> u64 {
 
 /// A file's cover, for showing it.
 pub fn cover(path: &Path) -> Option<Vec<u8>> {
-    let p = halo_tags::read_cover(path.to_str()?).ok()?;
+    let p = dates::reading(path.to_str()?, halo_tags::read_cover).ok()?;
     p.first().map(|p| p.data().to_vec())
 }
 

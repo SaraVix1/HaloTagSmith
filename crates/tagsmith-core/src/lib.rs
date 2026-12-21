@@ -4,6 +4,7 @@
 //! The files are the only store: every change is written into their tags and
 //! read back from them.
 
+mod dates;
 pub mod edit;
 pub mod folder;
 pub mod names;

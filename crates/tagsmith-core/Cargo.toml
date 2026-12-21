@@ -12,6 +12,4 @@ license.workspace = true
 halo-tags = { git = "https://github.com/SaraVix1/HaloMusicPlayer", rev = "026b99dfbe2a750d11089740c166488c2665a6c7" }
 notify = "6"
 walkdir = "2"
-
-[dev-dependencies]
 tempfile = "3"

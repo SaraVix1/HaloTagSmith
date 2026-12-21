@@ -106,6 +106,59 @@ fn change_and_undo_in_every_format() {
     }
 }
 
+/// An MP3 whose tag has `date` as its TYER frame.
+fn mp3_with_date(path: &Path, date: &[u8]) {
+    let frame = |id: &[u8], text: &[u8]| {
+        let mut f = id.to_vec();
+        f.extend((text.len() as u32 + 1).to_be_bytes());
+        f.extend([0, 0, 0]);
+        f.extend(text);
+        f
+    };
+    let tag = [frame(b"TIT2", b"Episode"), frame(b"TYER", date), frame(b"TCON", b"Audiobook")].concat();
+    let n = tag.len();
+    let mut b = b"ID3\x03\0\0\0\0".to_vec();
+    b.extend([(n >> 7) as u8, (n & 0x7f) as u8]);
+    b.extend(tag);
+    for _ in 0..20 {
+        b.extend([0xff, 0xfb, 0x90, 0x00]); // 128 kbit/s, 44.1 kHz: 417 bytes
+        b.resize(b.len() + 413, 0);
+    }
+    std::fs::write(path, b).unwrap();
+}
+
+#[test]
+fn malformed_dates_can_be_read_and_edited() {
+    let dir = tempfile::tempdir().unwrap();
+    let cases: [(&[u8], _, &[u8]); 5] = [
+        (b"2024-10-2\0", Some(2024), b"2024-10-02"),
+        (b"2024-10-02", Some(2024), b"2024-10-02"), // Read, but dropped, by the library.
+        (b"2025-05-23\x002025-05-23\0", Some(2025), b"2025-05-23"),
+        (b"2024\x002024\0", Some(2024), b"2024"),
+        (b"143\0", None, b""),
+    ];
+    for (i, (date, year, kept)) in cases.into_iter().enumerate() {
+        let p = dir.path().join(format!("{i}.mp3"));
+        mp3_with_date(&p, date);
+        let before = std::fs::read(&p).unwrap();
+        let library = halo_tags::read(p.to_str().unwrap());
+        assert!(library.map_or(true, |t| t.year.is_none()), "the library reads {date:?} by now");
+        let e = tagsmith_core::folder::Entry::load(p.clone()).unwrap();
+        assert_eq!((e.error.as_deref(), e.is_book(), e.tags.year), (None, true, year), "{date:?}");
+        assert_eq!(std::fs::read(&p).unwrap(), before, "reading changes nothing");
+
+        let c = Change { path: p.clone(), fields: vec![(Field::Album, text("Book"))] };
+        let out = edit::apply(&[c], dir.path(), &Progress::default());
+        assert!(out.failed.is_empty(), "{:?}", out.failed);
+        let t = halo_tags::read(p.to_str().unwrap()).unwrap();
+        assert_eq!((t.title.as_deref(), t.album.as_deref(), t.year), (Some("Episode"), Some("Book"), year));
+        let after = std::fs::read(&p).unwrap();
+        assert!(after.ends_with(&before[before.len() - 417 * 20..]), "audio untouched");
+        let whole = after.windows(10).any(|w| w == b"2024-10-02" || w == b"2025-05-23");
+        assert_eq!(whole, kept.len() == 10, "the full date is kept: {date:?}");
+    }
+}
+
 #[test]
 fn one_bad_file_does_not_stop_the_rest_or_get_half_saved() {
     let dir = tempfile::tempdir().unwrap();

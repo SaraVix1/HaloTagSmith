@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use halo_tags::{Field, Tags};
 
-use crate::names;
+use crate::{dates, names};
 
 /// The files Halo plays, minus `wma` (the tag library can't open it).
 pub const EXTENSIONS: [&str; 10] = ["mp3", "flac", "m4a", "m4b", "aac", "ogg", "wav", "opus", "aiff", "aif"];
@@ -53,7 +53,7 @@ pub struct Entry {
 impl Entry {
     pub fn load(path: PathBuf) -> Option<Entry> {
         let stamp = Stamp::of(&path)?;
-        let (tags, error) = match path.to_str().ok_or("The file name isn't valid text.".to_string()).and_then(halo_tags::read) {
+        let (tags, error) = match path.to_str().ok_or("The file name isn't valid text.".to_string()).and_then(|p| dates::reading(p, halo_tags::read)) {
             Ok(t) => (t, None),
             Err(e) => (Tags::default(), Some(e)),
         };
