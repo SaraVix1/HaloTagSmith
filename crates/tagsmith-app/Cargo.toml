@@ -35,9 +35,10 @@ icons = [
 formats = ["nsis", "wix", "deb", "appimage", "dmg", "app"]
 
 # Targets Debian 12 and 13 (see Halo's pipeline). Keep on one line: CI reads it
-# to check every dependency resolves on both releases.
+# to check every dependency resolves on both releases. winit opens the X11 /
+# Wayland libraries at runtime (dlopen), so ldd doesn't see them: list them here.
 [package.metadata.packager.deb]
-depends = ["libc6 (>= 2.36)", "libxkbcommon-x11-0"]
+depends = ["libc6 (>= 2.36)", "libx11-6", "libx11-xcb1", "libxcursor1", "libxi6", "libxkbcommon-x11-0", "libwayland-client0"]
 
 [package.metadata.packager.nsis]
 installMode = "currentUser"
@@ -53,5 +54,11 @@ assets = [
     { source = "assets/icons/256x256.png", dest = "/usr/share/icons/hicolor/256x256/apps/halo-tagsmith.png", mode = "644" },
 ]
 
+# Opened at runtime (dlopen), so rpm's auto-req couldn't find them anyway.
 [package.metadata.generate-rpm.requires]
+"libX11.so.6()(64bit)" = "*"
+"libX11-xcb.so.1()(64bit)" = "*"
+"libXcursor.so.1()(64bit)" = "*"
+"libXi.so.6()(64bit)" = "*"
 "libxkbcommon-x11.so.0()(64bit)" = "*"
+"libwayland-client.so.0()(64bit)" = "*"

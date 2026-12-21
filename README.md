@@ -31,4 +31,4 @@ The CI and release workflow will follow Halo's setup: CI checks on every change,
 
 ## License
 
-To be decided (Halo itself is GPL-3.0-or-later).
+Halo Tagsmith is free software under the [GNU General Public License v3.0 or later](LICENSE), like Halo.
