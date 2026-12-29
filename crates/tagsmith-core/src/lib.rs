@@ -24,6 +24,7 @@ pub mod editor;
 pub mod folder;
 pub mod known;
 pub mod mode;
+mod mp3;
 pub mod names;
 pub mod online;
 pub mod rename;

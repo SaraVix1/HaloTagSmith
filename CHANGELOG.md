@@ -6,6 +6,7 @@ Add a line under the top heading (the version `dev` carries) with every change a
 
 ## 0.1.1
 
+- MP3s that couldn't be saved ("No format could be determined"): what was left of an older tag between the tag and the sound becomes empty room in the tag. The sound isn't moved or touched.
 - Tagsmith is now a working tag editor: open a folder and edit the tags of its music and audiobooks. Every change is written into the files.
 - Filter by any field, tick a group of names (**Similar** finds other spellings) and rename them all at once.
 - Edit any number of selected files together, swap covers for songs or whole albums, and set the title and number of each song or chapter in one list.

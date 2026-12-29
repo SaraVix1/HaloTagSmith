@@ -188,6 +188,7 @@ fn apply_one(c: &Change, covers: &Path) -> Result<Option<Change>, String> {
     if new.is_empty() {
         return Ok(None);
     }
+    crate::mp3::repair(&c.path)?;
     dates::repair(&c.path)?;
     halo_tags::write(path, &new)?;
     Ok(Some(Change { path: c.path.clone(), fields: old, ..Default::default() }))
