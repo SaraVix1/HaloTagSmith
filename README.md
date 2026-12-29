@@ -12,7 +12,7 @@ A fast, native tag editor for music, audiobooks and videos, from the same family
 - **Full-fledged music tag editing.** Filter by any field (composer, artist, album artist, album, genre and more), select whole groups of related names, and bulk edit them.
 - **Audiobook editor.** Edit audiobook metadata (title, author, narrator, series, description and cover) with the same bulk-edit workflow, and the title and number of each chapter file. A file counts as an audiobook when it is an `.m4b` or its genre is Audiobook, as in Halo. A folder opened as Audiobooks shows all its audio there when no file is marked like that.
 - **Rename the files of a book.** One pattern (`Ponniyin Selvan ###`) names all files by the number found in their old names. The chapter title and number in the tags are set to match.
-- **Video editor.** Title, show, season, episode, date, director, cast, description, cover and more, and the names of the audio and subtitle tracks. Picture and sound are never touched. Save through a checked copy, or directly in the file (fast, no extra space; if it is cut off, the old tags are put back at the next start).
+- **Video editor.** Title, show, season, episode, date, director, cast, description, cover and more, and the names of the audio and subtitle tracks. Clean titles are suggested from the names of files and folders, to confirm: show, season and episode of a whole series (S01E02, 1x02, or "01" in Some Show/Season 1), title and year of a film, and the same title in the names of audio and subtitles. The poster search shows the IMDb ID, and can keep it in the comments; with an option in Settings (off at first) also in a film's file name, where Jellyfin reads it. Picture and sound are never touched. Save through a checked copy, or directly in the file (fast, no extra space; if it is cut off, the old tags are put back at the next start).
 - **Edits are written into the files.** Every change is saved in the file tags themselves, not only in a database.
 - **Listen while editing.** Play the selected song or chapter in the editor, with a position bar, to hear which one it is. Not for Opus files and videos.
 - **File names.** The editor shows the file's name; change it there, or take it from the title. Subtitle files beside a video are renamed with it.
@@ -46,7 +46,19 @@ cargo test --workspace                             # uses ffmpeg, if installed, 
 
 ## Build and release pipeline
 
-The CI and release workflow will follow Halo's setup: CI checks on every change, preview and stable releases from GitHub Actions, and a version bump workflow.
+The CI and release workflow follow Halo's setup: CI checks on every pull request, preview and stable releases from GitHub Actions, and a version bump workflow. A release has the packages for Windows, Linux and macOS and two Android APKs: ARMv8 for 64-bit phones, which is nearly all of them, and ARMv7 for old 32-bit ones.
+
+Android installs an update only over an app signed with the same key. The key is made once, by hand, and kept safe with a copy elsewhere; without it nobody can update the app any more:
+
+```bash
+keytool -genkeypair -v -storetype PKCS12 -keystore halo-tagsmith.jks -alias tagsmith -keyalg RSA -keysize 4096 -validity 10000
+```
+
+```bash
+base64 -w0 halo-tagsmith.jks > halo-tagsmith.txt
+```
+
+Two repository secrets (Settings → Secrets and variables → Actions) let the release workflow sign with it: `ANDROID_KEYSTORE_BASE64`, the text in that file, and `ANDROID_KEYSTORE_PASSWORD`. Without them a release has no APK, and the desktop packages come out alone. Never commit the key.
 
 ## License
 

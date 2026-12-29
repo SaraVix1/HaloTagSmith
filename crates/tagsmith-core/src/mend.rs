@@ -17,6 +17,8 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
+use crate::storage::{self, Beside};
+
 /// How far to look for the sound.
 const LOOK: usize = 16 * 1024 * 1024;
 /// What is read first; the rest only for a damaged file.
@@ -31,10 +33,10 @@ pub fn repair(path: &Path) -> Result<(), String> {
             cut_front(path, junk)?;
         }
         if let Some(end) = junk_after(path)? {
-            File::options().write(true).open(path)?.set_len(end)?;
+            storage::open_to_write(path)?.set_len(end)?;
         }
         let Some((end, sound)) = stray(path)? else { return Ok(()) };
-        let mut f = File::options().write(true).open(path)?;
+        let mut f = storage::open_to_write(path)?;
         // The room first: cut off half way, the old size still holds.
         f.seek(SeekFrom::Start(end))?;
         f.write_all(&vec![0; (sound - end) as usize])?;
@@ -89,7 +91,7 @@ pub fn later_tags(path: &Path) -> std::io::Result<bool> {
     if !is_mp3(path) {
         return Ok(false);
     }
-    let mut f = File::open(path)?;
+    let mut f = storage::open(path)?;
     let mut head = [0; 10];
     let Some(size) = f.read_exact(&mut head).ok().and_then(|_| id3(&head)) else { return Ok(false) };
     let rest = bytes_from(&mut f, size, |d| d.iter().any(|b| *b != 0))?;
@@ -113,7 +115,7 @@ fn junk_before(path: &Path) -> std::io::Result<Option<usize>> {
             _ => true,
         }
     };
-    let rest = bytes_from(&mut File::open(path)?, 0, |d| starts(d, 0))?;
+    let rest = bytes_from(&mut storage::open(path)?, 0, |d| starts(d, 0))?;
     if rest.is_empty() || starts(&rest, 0) {
         return Ok(None);
     }
@@ -126,7 +128,7 @@ fn junk_after(path: &Path) -> std::io::Result<Option<u64>> {
     if !matches!(ext(path).as_str(), "m4a" | "m4b") {
         return Ok(None);
     }
-    let mut f = File::open(path)?;
+    let mut f = storage::open(path)?;
     let len = f.metadata()?.len();
     let (mut at, mut moov) = (0u64, false);
     while at < len {
@@ -157,13 +159,11 @@ fn junk_after(path: &Path) -> std::io::Result<Option<u64>> {
 
 /// Without its first `junk` bytes: written next to it, compared, then swapped.
 fn cut_front(path: &Path, junk: usize) -> std::io::Result<()> {
-    let mut tmp = tempfile::Builder::new().prefix(".tagsmith").tempfile_in(path.parent().unwrap_or(Path::new(".")))?;
-    let mut file = File::open(path)?;
-    file.seek(SeekFrom::Start(junk as u64))?;
-    std::io::copy(&mut file, &mut tmp)?;
-    tmp.as_file().sync_all()?;
+    let mut new = Beside::new(path, ".tagsmith")?;
+    storage::copy_from(&mut storage::open(path)?, junk as u64, new.file())?;
+    new.file().sync_all()?;
     // The same, byte for byte, from there on.
-    let (mut a, mut b) = (File::open(path)?, File::open(tmp.path())?);
+    let (mut a, mut b) = (storage::open(path)?, storage::open(&new.path)?);
     a.seek(SeekFrom::Start(junk as u64))?;
     let (mut x, mut y) = (vec![0; 1 << 20], vec![0; 1 << 20]);
     loop {
@@ -176,10 +176,8 @@ fn cut_front(path: &Path, junk: usize) -> std::io::Result<()> {
             break;
         }
     }
-    tmp.as_file().set_permissions(file.metadata()?.permissions())?;
-    drop((file, a, b));
-    tmp.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    drop((a, b));
+    new.replace(path)
 }
 
 /// Where the tag ends and where the sound starts, when something else is in
@@ -188,7 +186,7 @@ fn stray(path: &Path) -> std::io::Result<Option<(u64, u64)>> {
     if !is_mp3(path) {
         return Ok(None);
     }
-    let mut f = File::open(path)?;
+    let mut f = storage::open(path)?;
     let mut head = [0; 10];
     if f.read_exact(&mut head).is_err() {
         return Ok(None);

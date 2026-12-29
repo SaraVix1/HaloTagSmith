@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use halo_tags::{Field, Tags};
 
 use crate::video::{self, Track};
-use crate::{dates, names};
+use crate::{dates, names, storage};
 
 /// The audio files Halo plays, minus `wma` (the tag library can't open it).
 pub const EXTENSIONS: [&str; 10] = ["mp3", "flac", "m4a", "m4b", "aac", "ogg", "wav", "opus", "aiff", "aif"];
@@ -26,8 +26,7 @@ pub struct Stamp {
 
 impl Stamp {
     pub fn of(path: &Path) -> Option<Stamp> {
-        let m = std::fs::metadata(path).ok()?;
-        Some(Stamp { modified: m.modified().ok(), size: m.len() })
+        storage::meta(path).ok().map(Stamp::from)
     }
 
     /// Was the file last changed well before now? Tag edits often keep the
@@ -37,6 +36,12 @@ impl Stamp {
     fn settled(&self) -> bool {
         let age = self.modified.and_then(|m| SystemTime::now().duration_since(m).ok());
         age.is_some_and(|a| a > Duration::from_secs(3))
+    }
+}
+
+impl From<storage::Meta> for Stamp {
+    fn from(m: storage::Meta) -> Stamp {
+        Stamp { modified: m.modified, size: m.len }
     }
 }
 
@@ -51,11 +56,18 @@ pub struct Entry {
     pub tracks: Vec<Track>,
     /// Why the tags couldn't be read; such a file is listed but not editable.
     pub error: Option<String>,
+    /// Whether Repair could help with that.
+    pub repairable: bool,
 }
 
 impl Entry {
     pub fn load(path: PathBuf) -> Option<Entry> {
         let stamp = Stamp::of(&path)?;
+        Some(Entry::read(path, stamp))
+    }
+
+    /// `stamp` is from before.
+    fn read(path: PathBuf, stamp: Stamp) -> Entry {
         let name = path.to_str().ok_or("The file name isn't valid text.".to_string());
         let read = name.and_then(|p| match video::is_video(&path) {
             true => video::read(&path),
@@ -65,7 +77,8 @@ impl Entry {
             Ok(i) => (i, None),
             Err(e) => (video::Info::default(), Some(crate::trouble::explain(&path, e))),
         };
-        Some(Entry { path, settled: stamp.settled(), stamp, tags, tracks, error })
+        let repairable = error.is_some() && crate::mend::problem(&path).is_some();
+        Entry { path, settled: stamp.settled(), stamp, tags, tracks, error, repairable }
     }
 
     pub fn ext(&self) -> String {
@@ -111,6 +124,8 @@ pub fn ext(path: &Path) -> String {
 /// How far a scan or a save has come, for a progress bar.
 #[derive(Debug, Default)]
 pub struct Progress {
+    /// Files found while the folders are still being listed.
+    pub found: AtomicUsize,
     pub done: AtomicUsize,
     pub total: AtomicUsize,
     /// Within the current file, when it is a large one being copied.
@@ -121,30 +136,33 @@ pub struct Progress {
 /// Every audio and video file under `root`, sorted by path. Files in `known` that
 /// haven't changed keep their tags without being read again.
 pub fn scan(root: &Path, known: &[Entry], progress: &Progress) -> Result<Vec<Entry>, String> {
-    std::fs::read_dir(root).map_err(|e| format!("Can't open {}: {e}", root.display()))?;
+    let storage = storage::of(root);
+    let files = storage.files(root, &progress.found).map_err(|e| format!("Can't open {}: {e}", root.display()))?;
     let known: HashMap<&Path, &Entry> = known.iter().map(|e| (e.path.as_path(), e)).collect();
     let mut kept = Vec::new();
     let mut todo = Vec::new();
-    let visible = |e: &walkdir::DirEntry| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.');
-    for f in walkdir::WalkDir::new(root).follow_links(true).into_iter().filter_entry(visible).flatten() {
-        if !f.file_type().is_file() || !(EXTENSIONS.contains(&ext(f.path()).as_str()) || video::is_video(f.path())) {
+    for f in files {
+        if !(EXTENSIONS.contains(&ext(&f.path).as_str()) || video::is_video(&f.path)) {
             continue;
         }
-        match known.get(f.path()) {
-            Some(e) if e.settled && Stamp::of(f.path()) == Some(e.stamp) => kept.push((*e).clone()),
-            _ => todo.push(f.into_path()),
+        let stamp = f.meta.map(Stamp::from);
+        match known.get(f.path.as_path()) {
+            Some(e) if e.settled && stamp.or_else(|| Stamp::of(&f.path)) == Some(e.stamp) => kept.push((*e).clone()),
+            _ => todo.push((f.path, stamp)),
         }
     }
     progress.total.store(todo.len(), Ordering::Relaxed);
     progress.done.store(0, Ordering::Relaxed);
 
     let next = AtomicUsize::new(0);
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8).min(todo.len());
+    // Android mostly keeps them waiting for each file.
+    let cores = if storage.on_disk() { std::thread::available_parallelism().map_or(4, |n| n.get()).min(8) } else { 8 };
+    let threads = cores.min(todo.len());
     let loaded: Vec<Entry> = std::thread::scope(|s| {
         let work = || {
             let mut mine = Vec::new();
-            while let Some(p) = todo.get(next.fetch_add(1, Ordering::Relaxed)) {
-                mine.extend(Entry::load(p.clone()));
+            while let Some((p, listed)) = todo.get(next.fetch_add(1, Ordering::Relaxed)) {
+                mine.extend(listed.or_else(|| Stamp::of(p)).map(|s| Entry::read(p.clone(), s)));
                 progress.done.fetch_add(1, Ordering::Relaxed);
             }
             mine
@@ -243,7 +261,7 @@ pub(crate) mod tests {
     use super::*;
 
     pub fn entry(path: &str, tags: Tags) -> Entry {
-        Entry { path: path.into(), stamp: Stamp { modified: None, size: 0 }, settled: true, tags, tracks: vec![], error: None }
+        Entry { path: path.into(), stamp: Stamp { modified: None, size: 0 }, settled: true, tags, tracks: vec![], error: None, repairable: false }
     }
 
     fn song(path: &str, composer: &str, genre: &str) -> Entry {

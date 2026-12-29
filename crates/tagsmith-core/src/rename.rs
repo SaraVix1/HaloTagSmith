@@ -8,6 +8,7 @@ use halo_tags::{Field, Value};
 
 use crate::edit::Change;
 use crate::folder::Entry;
+use crate::storage;
 
 /// Each file's number, from its name. Names often hold other numbers too
 /// ("KI PI 2500 Ep 624"): the one that differs most from file to file is it.
@@ -108,7 +109,7 @@ pub fn to(file: &Path, name: &str) -> Result<PathBuf, String> {
         return Err("This file name is too long.".into());
     }
     let only_case = to.to_string_lossy().to_lowercase() == file.to_string_lossy().to_lowercase();
-    if !only_case && to.symlink_metadata().is_ok() {
+    if !only_case && storage::exists(&to) {
         return Err("Another file has this name.".into());
     }
     Ok(to)
@@ -119,8 +120,8 @@ pub fn to(file: &Path, name: &str) -> Result<PathBuf, String> {
 /// Movie's when there is a "Movie.Part2.mkv".
 pub(crate) fn subtitles(video: &Path, to: &Path) -> Vec<(PathBuf, PathBuf)> {
     let (old, new) = (stem(video), stem(to));
-    let beside = video.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten();
-    let beside: Vec<PathBuf> = beside.map(|f| f.path()).collect();
+    let beside = video.parent().and_then(|d| storage::of(d).list(d).ok()).unwrap_or_default();
+    let beside: Vec<PathBuf> = beside.into_iter().map(|f| f.path).collect();
     let others: Vec<String> =
         beside.iter().filter(|p| crate::video::is_video(p)).map(|p| format!("{}.", stem(p))).filter(|s| s.len() > old.len() + 1).collect();
     let files = beside.iter().filter_map(|f| {
@@ -194,7 +195,7 @@ pub fn plan(files: &[(PathBuf, Option<u32>)], pattern: &str) -> Vec<Result<PathB
         if t.file_name().is_some_and(|n| n.len() > 250) {
             return Err("Name too long".into());
         }
-        if !ours.contains(&lower(&t)) && t.symlink_metadata().is_ok() {
+        if !ours.contains(&lower(&t)) && storage::exists(&t) {
             return Err("Another file has this name".into());
         }
         Ok(t)
@@ -357,10 +358,10 @@ pub(crate) fn move_all(list: &[(PathBuf, PathBuf)]) -> Vec<(PathBuf, String)> {
 /// `own` is the file's name in the list, to allow changing only its case.
 fn move_one(from: &Path, own: &Path, to: &Path) -> Result<(), String> {
     let only_case = own != to && own.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase();
-    if !only_case && to.symlink_metadata().is_ok() {
+    if !only_case && storage::exists(to) {
         return Err(format!("There is already a file called {}.", to.file_name().unwrap_or_default().to_string_lossy()));
     }
-    std::fs::rename(from, to).map_err(|e| format!("Can't rename: {e}"))
+    storage::of(from).rename(from, to).map_err(|e| format!("Can't rename: {e}"))
 }
 
 #[cfg(test)]

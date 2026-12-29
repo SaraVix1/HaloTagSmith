@@ -10,7 +10,7 @@ use image::{codecs::jpeg::JpegEncoder, imageops::FilterType, DynamicImage, Image
 use crate::crop::Crop;
 use crate::folder::{ext, Progress};
 use crate::video::{self, SaveMode};
-use crate::{dates, rename};
+use crate::{dates, rename, storage};
 
 /// New values for one file.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -105,9 +105,12 @@ pub fn check(path: &Path, field: Field, v: &Value) -> Result<(), String> {
 pub fn length(path: &Path) -> Option<std::time::Duration> {
     use lofty::config::ParseOptions;
     use lofty::file::AudioFile;
-    let probe = lofty::probe::Probe::open(path).ok()?.options(ParseOptions::new().read_tags(false).read_cover_art(false));
-    let file = std::panic::catch_unwind(|| probe.read()).ok()?.ok()?;
-    Some(file.properties().duration()).filter(|d| !d.is_zero())
+    let read = |path: &str| {
+        let probe = lofty::probe::Probe::open(path).map_err(|e| e.to_string())?;
+        let probe = probe.options(ParseOptions::new().read_tags(false).read_cover_art(false));
+        halo_tags::guarded(|| probe.read().map(|f| f.properties().duration()).map_err(|e| e.to_string()))
+    };
+    storage::with_path(path.to_str()?, read).ok().filter(|d| !d.is_zero())
 }
 
 /// Refuse the whole save when a value doesn't fit one of the files: better
@@ -177,7 +180,7 @@ fn apply_one(c: &Change, covers: &Path, mend: bool) -> Result<Option<Change>, St
     for (f, v) in &c.fields {
         check(&c.path, *f, v)?;
     }
-    if std::fs::metadata(&c.path).map_err(|e| e.to_string())?.permissions().readonly() {
+    if storage::meta(&c.path).map_err(|e| e.to_string())?.readonly {
         return Err("The file is read-only.".into());
     }
     // The old values come from the file, not from what the list showed.
@@ -218,7 +221,7 @@ fn apply_one(c: &Change, covers: &Path, mend: bool) -> Result<Option<Change>, St
         crate::mend::repair(&c.path)?;
     }
     dates::repair(&c.path)?;
-    halo_tags::write(path, &new)?;
+    storage::changing(path, |p| halo_tags::write(p, &new))?;
     Ok(Some(Change { path: c.path.clone(), fields: old, ..Default::default() }))
 }
 
@@ -226,7 +229,7 @@ fn apply_video(c: &Change, saving: &Saving, progress: &Progress) -> Result<Optio
     for (f, v) in &c.fields {
         check(&c.path, *f, v)?;
     }
-    if std::fs::metadata(&c.path).map_err(|e| e.to_string())?.permissions().readonly() {
+    if storage::meta(&c.path).map_err(|e| e.to_string())?.readonly {
         return Err("The file is read-only.".into());
     }
     let now = video::read(&c.path)?;
@@ -317,7 +320,22 @@ fn open_picture(data: &[u8]) -> Result<(DynamicImage, bool), String> {
     let turned = decoder.orientation().map_err(bad)?;
     let mut img = DynamicImage::from_decoder(decoder).map_err(bad)?;
     img.apply_orientation(turned);
+    if img.color().has_alpha() {
+        img = on_white(img);
+    }
     Ok((img, jpeg))
+}
+
+/// A JPEG has no transparency, and what a picture has below its transparent
+/// parts can be anything.
+fn on_white(img: DynamicImage) -> DynamicImage {
+    let img = img.into_rgba8();
+    let mix = |p: &image::Rgba<u8>| {
+        let [r, g, b, a] = p.0.map(u32::from);
+        image::Rgb([r, g, b].map(|c| ((c * a + 255 * (255 - a) + 127) / 255) as u8))
+    };
+    let out: Vec<u8> = img.pixels().flat_map(|p| mix(p).0).collect();
+    image::RgbImage::from_raw(img.width(), img.height(), out).expect("three bytes for each pixel").into()
 }
 
 /// A new cover by Halo Music Player's rules: a JPEG of at most `COVER_SIDE`
@@ -450,6 +468,18 @@ mod tests {
         assert!(!ok("a.m4a", Field::Track, &Value::Number(Some(70_000))));
         assert!(!ok("a.wav", Field::Narrator, &Value::List(vec!["N".into()])));
         assert!(ok("a.wav", Field::Narrator, &Value::List(vec![])));
+    }
+
+    #[test]
+    fn transparent_parts_become_white() {
+        let at = |x: u32| if x < 32 { [200, 30, 30, 0] } else { [10, 20, 200, 255] };
+        let img = DynamicImage::from(image::RgbaImage::from_fn(64, 64, |x, _| image::Rgba(at(x))));
+        let mut png = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut png, ImageFormat::Png).unwrap();
+        let cover = image::load_from_memory(&fit(png.into_inner()).unwrap()).unwrap().to_rgb8();
+        assert!(cover.get_pixel(8, 32).0.iter().all(|c| *c > 250), "{:?}", cover.get_pixel(8, 32));
+        assert!(cover.get_pixel(56, 32).0[0] < 40 && cover.get_pixel(56, 32).0[2] > 180);
+        assert_eq!(on_white(DynamicImage::from(image::RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 51])))).to_rgb8().get_pixel(0, 0).0, [204; 3]);
     }
 
     #[test]

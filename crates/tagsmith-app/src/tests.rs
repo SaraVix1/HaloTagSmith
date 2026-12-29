@@ -7,14 +7,16 @@ use std::path::{Path, PathBuf};
 use iced::keyboard::Modifiers;
 use tagsmith_core::edit::{self, Change, Saving};
 use tagsmith_core::editor::Written;
+use tagsmith_core::episode::{Fill, Titles};
 use tagsmith_core::folder::{scan, FieldOrder, Progress};
 use tagsmith_core::mode::{Mode, Shared};
+use tagsmith_core::names;
 use tagsmith_core::online::{Answer, Found, Spelling};
 use tagsmith_core::settings::Settings;
 use tagsmith_core::{Field, Value};
 
 use crate::app::{App, Message, Opt, Typing};
-use crate::form::columns;
+use tagsmith_core::columns::columns;
 
 fn wav(path: &Path, fields: Vec<(Field, Value)>) {
     let n = 1600u32;
@@ -293,9 +295,9 @@ fn saves_exactly_what_the_form_shows() {
     let tags = |r: &Run, n: &str| r.app.editor.entries.iter().find(|e| e.path == r.path(n)).unwrap().tags.clone();
     let (a, b, c) = (tags(&r, "a.wav"), tags(&r, "b.wav"), tags(&r, "c.wav"));
     assert_eq!((a.title.as_deref(), b.title.as_deref()), (Some("One"), Some("Second")));
-    // Names are written as one value with "; ", whatever separated them.
-    assert_eq!((a.artists.clone(), b.artists.len(), c.artists.len()), (vec!["Singer A; Singer B".to_string()], 1, 0));
-    assert_eq!(b.composers, ["Raja; Deva"], "the other names of a saved file too");
+    // Names are written as one value with ";", whatever separated them.
+    assert_eq!((a.artists.clone(), b.artists.len(), c.artists.len()), (vec!["Singer A;Singer B".to_string()], 1, 0));
+    assert_eq!(b.composers, ["Raja;Deva"], "the other names of a saved file too");
     let has_cover = |n: &str| edit::cover(&r.path(n)).is_some();
     assert_eq!(["a.wav", "b.wav", "c.wav", "d.wav"].map(has_cover), [true, true, true, false]);
     assert!(edit::stage_cover(&r.path("a.wav"), r.dir.path()).is_err(), "not a picture");
@@ -473,6 +475,65 @@ fn track_names_follow_the_title() {
     let _ = r.app.update(Message::TitleFromFile);
     assert_eq!(names(&r), owned(&[(1, "a - Tamil"), (3, "a - English")]));
     assert_eq!(r.app.editor.file_title(), None);
+}
+
+#[test]
+fn folders_and_file_names_suggest_titles() {
+    use tagsmith_core::video::{Track, TrackKind};
+    let mut r = Run::new();
+    let dir = r.path("Some Show/Season 2");
+    std::fs::create_dir_all(&dir).unwrap();
+    let names = ["Some Show/Season 2/01 - Pilot.wav", "Some Show/Season 2/02.wav", "Nayakan.1987.1080p.wav"];
+    for n in names {
+        wav(&r.path(n), vec![]);
+    }
+    r.send(Message::FolderChanged);
+    r.app.editor.mode = Mode::Video;
+    let track = |id, kind, code: &str, name: &str| Track { id, kind, language: code.into(), codec: String::new(), name: name.into() };
+    for e in &mut r.app.editor.entries {
+        e.tags.title = Some("www.site.com".into());
+        e.tracks = vec![track(1, TrackKind::Audio, "tam", "DDP5.1 [Site]"), track(2, TrackKind::Subtitle, "eng", "Subs"), track(3, TrackKind::Audio, "", "")];
+    }
+    let select = |r: &mut Run, l: &[&str]| {
+        let _ = r.app.update(Message::Discard);
+        r.app.editor.selected = l.iter().map(|n| r.path(n)).collect();
+        r.app.editor.shown = (0..r.app.editor.entries.len()).collect();
+    };
+    let written = |r: &Run, n: &str| {
+        let c = r.app.editor.changes().unwrap().into_iter().find(|c| c.path == r.path(n)).unwrap();
+        let of = |f| c.fields.iter().find(|(o, _)| *o == f).map(|(_, v)| names::to_text(v)).unwrap_or_default();
+        let fields = [Field::Title, Field::Series, Field::Disc, Field::SeriesPart, Field::Year].map(of);
+        (fields.join("|"), c.tracks.into_iter().map(|(_, n)| n).collect::<Vec<_>>().join("|"))
+    };
+    let two = |a: &str, b: &str| (a.to_string(), b.to_string());
+    // All at once: the season's folder names the show, a film gets its year.
+    select(&mut r, &names);
+    let fill = Fill::default();
+    let _ = r.app.update(Message::Episodes(Some(fill)));
+    assert!(!r.app.editor.dirty(), "only shown so far");
+    let _ = r.app.update(Message::UseEpisodes);
+    assert_eq!(written(&r, names[0]), two("Some Show S02E01|Some Show|2|1|", "Some Show S02E01 - Tamil 5.1|Some Show S02E01 - English"));
+    assert_eq!(written(&r, names[1]).0, "Some Show S02E02|Some Show|2|2|");
+    assert_eq!(written(&r, names[2]), two("Nayakan||||1987", "Nayakan - Tamil 5.1|Nayakan - English"));
+    // Names of episodes, and the tracks left alone.
+    select(&mut r, &names[..1]);
+    let _ = r.app.update(Message::Episodes(Some(Fill { titles: Titles::Name, tracks: false })));
+    let _ = r.app.update(Message::UseEpisodes);
+    assert_eq!(written(&r, names[0]), two("Pilot|Some Show|2|1|", ""));
+    // One film: said on the button, and gone once it is so.
+    select(&mut r, &names[2..]);
+    assert_eq!(r.app.editor.suggested().as_deref(), Some("Suggested: Nayakan · 1987"));
+    assert_eq!(r.app.editor.file_title().as_deref(), Some("Nayakan"));
+    let _ = r.app.update(Message::Episodes(Some(fill)));
+    let _ = r.app.update(Message::UseEpisodes);
+    // A title typed after that is in the tracks as well.
+    let _ = r.app.update(Message::Edit(Field::Title, "Nayagan".into()));
+    assert_eq!(written(&r, names[2]).1, "Nayagan - Tamil 5.1|Nayagan - English");
+    let e = r.app.editor.entries.iter_mut().find(|e| e.path.ends_with(names[2])).unwrap();
+    (e.tags.title, e.tags.year) = (Some("Nayakan".into()), Some(1987));
+    e.tracks.clear();
+    let _ = r.app.update(Message::Discard);
+    assert_eq!(r.app.editor.suggested(), None);
 }
 
 #[test]
@@ -790,7 +851,16 @@ fn settings_change_what_tagsmith_does() {
     let s = &r.app.settings;
     assert!(s.show_suggestions && s.mend && s.name_hints && s.tidy_names && r.app.editor.tidy_names);
     assert_eq!((s.tmdb_key.as_str(), s.folders(Mode::Books).len()), ("k", 1));
-    assert_eq!((s.split_at.as_str(), s.name_separator.as_str()), (",;|:&", "; "));
+    assert_eq!((s.split_at.as_str(), s.name_separator.as_str()), (",;|:&", ";"));
+
+    // One's own separator, and what is wrong with one.
+    r.send(Message::Setting(Opt::SplitTyped("feat.".into())));
+    r.send(Message::Setting(Opt::Split("feat.".into(), true)));
+    assert!(r.app.split_typed.is_empty() && names::style().names(&["A feat. B".into()]).len() == 2);
+    r.send(Message::Setting(Opt::Split("much too long for one".into(), true)));
+    assert!(r.app.split_problem.is_some());
+    r.send(Message::Setting(Opt::Split("feat.".into(), false)));
+    assert!(r.app.split_problem.is_none() && names::style().names(&["A feat. B".into()]).len() == 1);
 
     // The next start follows the settings saved.
     let again = App::new(Settings { tidy_names: false, ..Settings::default() });
@@ -810,4 +880,96 @@ fn the_cover_search_has_the_year_of_the_tags() {
     assert_eq!(r.app.online.as_ref().unwrap().year, "1992");
     r.send(Message::OnlineYear(String::new()));
     assert_eq!(r.app.online.as_ref().unwrap().year, "");
+}
+
+#[test]
+fn seasons_and_episodes_come_from_file_names() {
+    let mut r = Run::new();
+    let names = ["My.Show.S01E01.wav", "My.Show.S01E02.wav", "My.Show.S02E01.wav", "A film.wav"];
+    for n in names {
+        wav(&r.path(n), vec![]);
+    }
+    r.send(Message::FolderChanged);
+    r.app.editor.mode = Mode::Video;
+    // (Sound files stand in for videos: only the names matter.)
+    let values = |r: &Run, n: &str| {
+        let all = r.app.editor.changes().unwrap();
+        let path = r.path(n);
+        let fields = all.into_iter().find(|c| c.path == path).map(|c| c.fields).unwrap_or_default();
+        [Field::Series, Field::Disc, Field::SeriesPart].map(|f| fields.iter().find(|(of, _)| *of == f).map(|(_, v)| names::to_text(v)).unwrap_or_default())
+    };
+    let select = |r: &mut Run, l: &[&str]| {
+        let _ = r.app.update(Message::Discard);
+        r.app.editor.selected = l.iter().map(|n| r.path(n)).collect();
+        r.app.editor.shown = (0..r.app.editor.entries.len()).collect();
+    };
+    // One season: as if typed for all of them.
+    select(&mut r, &names[..2]);
+    assert_eq!(r.app.editor.suggested().as_deref(), Some("Suggest titles for 2 videos"));
+    let _ = r.app.update(Message::Episodes(Some(Fill { titles: Titles::Keep, tracks: true })));
+    let _ = r.app.update(Message::UseEpisodes);
+    assert_eq!(values(&r, names[0]), ["My Show", "1", "1"]);
+    assert_eq!(values(&r, names[1]), ["My Show", "1", "2"]);
+    assert!(!r.app.editor.rows_differ(Field::Disc));
+    // Two seasons and a film, which stays as it is.
+    select(&mut r, &names);
+    let _ = r.app.update(Message::Episodes(Some(Fill { titles: Titles::Keep, tracks: true })));
+    let _ = r.app.update(Message::UseEpisodes);
+    assert_eq!(values(&r, names[1]), ["My Show", "1", "2"]);
+    assert_eq!(values(&r, names[2]), ["My Show", "2", "1"]);
+    assert_eq!(values(&r, names[3]), ["", "", ""]);
+    assert!(r.app.editor.rows_differ(Field::Disc));
+    // Typed show and season win.
+    select(&mut r, &names[..3]);
+    let _ = r.app.update(Message::Edit(Field::Series, "Mine".into()));
+    let _ = r.app.update(Message::Edit(Field::Disc, "4".into()));
+    let _ = r.app.update(Message::Episodes(Some(Fill { titles: Titles::Keep, tracks: true })));
+    let _ = r.app.update(Message::UseEpisodes);
+    assert_eq!(values(&r, names[2]), ["Mine", "4", "1"]);
+    // One file.
+    select(&mut r, &names[2..3]);
+    let _ = r.app.update(Message::Episodes(Some(Fill { titles: Titles::Keep, tracks: true })));
+    let _ = r.app.update(Message::UseEpisodes);
+    assert_eq!(values(&r, names[2]), ["My Show", "2", "1"]);
+    assert!(r.app.episodes.is_none());
+    // Titles: shown first, and only then in the form.
+    let title = |r: &Run, n: &str| {
+        let all = r.app.editor.changes().unwrap();
+        let fields = all.into_iter().find(|c| c.path == r.path(n)).map(|c| c.fields).unwrap_or_default();
+        fields.into_iter().find(|(f, _)| *f == Field::Title).map(|(_, v)| names::to_text(&v)).unwrap_or_default()
+    };
+    select(&mut r, &names);
+    let _ = r.app.update(Message::Episodes(Some(Fill { titles: Titles::Show, tracks: true })));
+    let plan = r.app.editor.plan_episodes(Fill::default());
+    assert_eq!(plan.iter().map(|p| p.title.as_str()).collect::<Vec<_>>(), ["A film", "My Show S01E01", "My Show S01E02", "My Show S02E01"]);
+    assert!(!r.app.editor.dirty());
+    assert_eq!(r.app.editor.episode_titles().len(), 2, "no names of episodes");
+    let _ = r.app.update(Message::Escape);
+    assert!(r.app.episodes.is_none() && !r.app.editor.dirty());
+    let _ = r.app.update(Message::Episodes(Some(Fill { titles: Titles::Show, tracks: true })));
+    let _ = r.app.update(Message::UseEpisodes);
+    assert_eq!(title(&r, names[2]), "My Show S02E01");
+    assert_eq!(title(&r, names[3]), "A film");
+    // The show typed in the form is in the title too.
+    select(&mut r, &names[..2]);
+    let _ = r.app.update(Message::Edit(Field::Series, "Mine".into()));
+    let _ = r.app.update(Message::Episodes(Some(Fill { titles: Titles::Show, tracks: true })));
+    let _ = r.app.update(Message::UseEpisodes);
+    assert_eq!(title(&r, names[1]), "Mine S01E02");
+    // The IMDb number goes into the comments; into the name only when wanted,
+    // and only a film's.
+    let _ = r.app.update(Message::KeepImdb("tt0093603".into()));
+    assert!(r.app.editor.imdb_kept("tt0093603", true));
+    assert!(r.app.editor.changes().unwrap().iter().all(|c| c.rename.is_none()));
+    let _ = r.app.update(Message::Discard);
+    select(&mut r, &names[3..]);
+    assert!(!r.app.settings.imdb_in_name);
+    let _ = r.app.update(Message::KeepImdb("tt0093603".into()));
+    assert!(r.app.editor.imdb_kept("tt0093603", false) && !r.app.editor.imdb_kept("tt0093603", true));
+    let c = r.app.editor.changes().unwrap().remove(0);
+    assert_eq!((c.rename, c.fields.len()), (None, 1), "{:?}", c.fields);
+    r.app.settings.imdb_in_name = true;
+    let _ = r.app.update(Message::KeepImdb("tt0093603".into()));
+    assert_eq!(r.app.editor.changes().unwrap()[0].rename, Some(r.path("A film [imdbid-tt0093603].wav")));
+    assert_eq!(r.app.editor.file_title().as_deref(), Some("A film"));
 }

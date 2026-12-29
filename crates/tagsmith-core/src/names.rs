@@ -14,35 +14,86 @@ pub const DELIMITERS: [char; 5] = [',', ';', '|', ':', '&'];
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Style {
     split_at: Vec<char>,
+    /// Words and signs of several characters that separate names too, in lower
+    /// case.
+    words: Vec<Vec<char>>,
     joiner: String,
 }
 
 impl Default for Style {
     fn default() -> Style {
-        Style { split_at: DELIMITERS.to_vec(), joiner: SEPARATOR.to_string() }
+        Style { split_at: DELIMITERS.to_vec(), words: Vec::new(), joiner: SEPARATOR.to_string() }
     }
 }
 
 impl Style {
     /// `split_at`'s characters split names (";" always does: it is how the
-    /// form shows them); `joiner` goes between them, "; " when it is blank.
+    /// form shows them); `joiner` goes between them, ";" when it is blank.
     pub fn new(split_at: &str, joiner: &str) -> Style {
+        Style::with_words(split_at, &[], joiner)
+    }
+
+    /// `words` ("and", "feat.") split names as well, and so does the joiner:
+    /// names that were saved with it are told apart again.
+    pub fn with_words(split_at: &str, words: &[String], joiner: &str) -> Style {
         let mut chars: Vec<char> = split_at.chars().filter(|c| !c.is_whitespace()).collect();
         if !chars.contains(&';') {
             chars.push(';');
         }
         chars.dedup();
         let joiner = if joiner.trim().is_empty() { SEPARATOR.to_string() } else { joiner.to_string() };
-        Style { split_at: chars, joiner }
+        let mut all: Vec<Vec<char>> = words.iter().map(|w| lower(w.trim())).filter(|w| !w.is_empty()).collect();
+        if !joiner.contains(|c| chars.contains(&c)) {
+            // (With its spaces: " / " leaves "AC/DC" whole.)
+            all.push(lower(&joiner));
+        }
+        // The longest first: "feat." before "feat".
+        all.sort_by_key(|w| std::cmp::Reverse(w.len()));
+        all.dedup();
+        Style { split_at: chars, words: all, joiner }
     }
 
-    pub fn splits(&self, c: char) -> bool {
-        self.split_at.contains(&c)
+    /// Where the first separator in `text` is. A word is one only between
+    /// spaces and after a name: not in "Anderson" or "And Also the Trees".
+    pub fn next(&self, text: &str) -> Option<(usize, usize)> {
+        if self.words.is_empty() {
+            return text.char_indices().find(|(_, c)| self.split_at.contains(c)).map(|(i, c)| (i, i + c.len_utf8()));
+        }
+        let mut before: Option<char> = None;
+        let mut named = false;
+        for (i, c) in text.char_indices() {
+            if named {
+                if let Some(len) = self.words.iter().find_map(|w| word_at(&text[i..], w, before)) {
+                    return Some((i, i + len));
+                }
+            }
+            if self.split_at.contains(&c) {
+                return Some((i, i + c.len_utf8()));
+            }
+            named |= !c.is_whitespace();
+            before = Some(c);
+        }
+        None
+    }
+
+    /// What stands between the separators.
+    pub fn parts<'a>(&'a self, text: &'a str) -> impl Iterator<Item = &'a str> {
+        let mut rest = Some(text);
+        std::iter::from_fn(move || {
+            let t = rest?;
+            match self.next(t) {
+                Some((from, to)) => {
+                    rest = Some(&t[to..]);
+                    Some(&t[..from])
+                }
+                None => rest.take(),
+            }
+        })
     }
 
     pub fn names(&self, values: &[String]) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        for name in values.iter().flat_map(|v| v.split(|c| self.splits(c))).map(str::trim) {
+        for name in values.iter().flat_map(|v| self.parts(v)).map(str::trim) {
             if !name.is_empty() && !out.iter().any(|n| n == name) {
                 out.push(name.to_string());
             }
@@ -54,6 +105,24 @@ impl Style {
         let names = self.names(items);
         if names.is_empty() { Vec::new() } else { vec![names.join(&self.joiner)] }
     }
+}
+
+fn lower(s: &str) -> Vec<char> {
+    s.chars().map(|c| c.to_ascii_lowercase()).collect()
+}
+
+/// The length of the separator `w` if `text` starts with it; `before` is the
+/// character before that.
+fn word_at(text: &str, w: &[char], before: Option<char>) -> Option<usize> {
+    let mut rest = text.chars();
+    if !w.iter().all(|c| rest.next().is_some_and(|t| t.to_ascii_lowercase() == *c)) {
+        return None;
+    }
+    let len = text.len() - rest.as_str().len();
+    let letter = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric());
+    let starts = !letter(w.first()) || before.is_some_and(char::is_whitespace);
+    let ends = !letter(w.last()) || rest.next().is_some_and(char::is_whitespace);
+    (starts && ends).then_some(len)
 }
 
 static STYLE: std::sync::RwLock<Option<Style>> = std::sync::RwLock::new(None);
@@ -68,23 +137,29 @@ pub fn style() -> Style {
     STYLE.read().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default()
 }
 
-/// Whether `c` separates names.
-pub fn splits(c: char) -> bool {
+/// Where the first separator in `text` is, as the style in use says.
+fn next(text: &str) -> Option<(usize, usize)> {
     match &*STYLE.read().unwrap_or_else(|e| e.into_inner()) {
-        Some(s) => s.splits(c),
-        None => DELIMITERS.contains(&c),
+        Some(s) => s.next(text),
+        None => Style::default().next(text),
     }
+}
+
+/// `text` up to the end of its last separator, and the rest.
+pub fn last_part(text: &str) -> (&str, &str) {
+    let mut at = 0;
+    while let Some((_, to)) = next(&text[at..]) {
+        at += to;
+    }
+    text.split_at(at)
 }
 
 /// The names in `values`, in order, without repeats.
 pub fn split(values: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for name in values.iter().flat_map(|v| v.split(splits)).map(str::trim) {
-        if !name.is_empty() && !out.iter().any(|n| n == name) {
-            out.push(name.to_string());
-        }
+    match &*STYLE.read().unwrap_or_else(|e| e.into_inner()) {
+        Some(s) => s.names(values),
+        None => Style::default().names(values),
     }
-    out
 }
 
 /// What a file can be filtered by in `field`: each name of a list field, else
@@ -127,8 +202,8 @@ fn rename_item(item: &str, from: &BTreeSet<String>, to: &str, seen: &mut bool) -
     let mut sep = String::new();
     let mut kept = 0;
     loop {
-        let end = rest.find(splits);
-        let part = &rest[..end.unwrap_or(rest.len())];
+        let end = next(rest);
+        let part = &rest[..end.map_or(rest.len(), |(from, _)| from)];
         let name = part.trim();
         let hit = from.contains(name) || name == to;
         if !(hit && *seen) {
@@ -149,10 +224,9 @@ fn rename_item(item: &str, from: &BTreeSet<String>, to: &str, seen: &mut bool) -
             }
             kept += 1;
         }
-        let Some(e) = end else { break };
-        let d = rest[e..].chars().next()?;
-        sep = d.to_string();
-        rest = &rest[e + d.len_utf8()..];
+        let Some((from, to)) = end else { break };
+        sep = rest[from..to].to_string();
+        rest = &rest[to..];
     }
     let out = out.trim().to_string();
     (!out.is_empty()).then_some(out)
@@ -220,9 +294,9 @@ fn distance(a: &[char], b: &[char]) -> usize {
     prev[b.len()]
 }
 
-/// How names are written by default: one value, "; " between names, the
+/// How names are written by default: one value, ";" between names, the
 /// separator most players (Android ones too) split on.
-pub const SEPARATOR: &str = "; ";
+pub const SEPARATOR: &str = ";";
 
 /// `items` as they are saved: every name in one value, joined as the style
 /// in use says.
@@ -230,7 +304,7 @@ pub fn tidy(items: &[String]) -> Vec<String> {
     style().tidy(items)
 }
 
-/// The text shown for a value in a form: names joined with "; ".
+/// The text shown for a value in a form: names joined as the style in use says.
 pub fn to_text(v: &Value) -> String {
     match v {
         Value::Text(t) => t.clone().unwrap_or_default(),
@@ -241,7 +315,7 @@ pub fn to_text(v: &Value) -> String {
 }
 
 /// The value typed into a form (empty clears the field). Names may be
-/// separated by any of `DELIMITERS`; they are saved with "; ".
+/// separated by any of `DELIMITERS`; they are saved with ";".
 pub fn from_text(field: Field, s: &str) -> Result<Value, String> {
     let s = s.trim();
     Ok(match field.kind() {
@@ -366,21 +440,37 @@ mod tests {
     fn the_style_says_how_names_are_split_and_joined() {
         let s = Style::new(",&", ";");
         assert_eq!(s.tidy(&["Earth | Wind & Fire, Deva; Mano".into()]), vec!["Earth | Wind;Fire;Deva;Mano".to_string()]);
-        // ";" always splits; a blank joiner is "; ".
-        assert_eq!(Style::new("", " ").tidy(&["A; B, C".into()]), vec!["A; B, C".to_string()]);
-        assert_eq!(Style::new("", " "), Style { split_at: vec![';'], joiner: "; ".into() });
+        // Words separate names only as words, and after a name.
+        let own = |w: &[&str], j: &str| Style::with_words(";,", &w.iter().map(|w| w.to_string()).collect::<Vec<_>>(), j);
+        let s = own(&["and", "feat.", "//"], ";");
+        assert_eq!(s.names(&["Raja and Deva AND Mano feat. Janaki".into()]), ["Raja", "Deva", "Mano", "Janaki"]);
+        assert_eq!(s.names(&["Anderson, And Also the Trees; Rock-and-Roll//X".into()]), ["Anderson", "And Also the Trees", "Rock-and-Roll", "X"]);
+        assert_eq!(s.names(&["Raja and".into()]), ["Raja and"], "still being typed");
+        // What is written between names tells them apart, listed or not.
+        for (joiner, saved) in [(" and ", "Raja and AC/DC"), (" / ", "Raja / AC/DC")] {
+            let s = own(&[], joiner);
+            assert_eq!(s.tidy(&["Raja;AC/DC".into()]), [saved]);
+            assert_eq!(s.names(&[saved.into()]), ["Raja", "AC/DC"]);
+        }
+        // Written with "&", the names are still told apart when read again.
+        let and = Style::new(&DELIMITERS.iter().collect::<String>(), " & ");
+        assert_eq!(and.tidy(&["Raja;Deva, Mano".into()]), ["Raja & Deva & Mano"]);
+        assert_eq!(and.names(&["Raja & Deva & Mano".into()]), ["Raja", "Deva", "Mano"]);
+        // ";" always splits; a blank joiner is ";".
+        assert_eq!(Style::new("", " ").tidy(&["A; B, C".into()]), vec!["A;B, C".to_string()]);
+        assert_eq!(Style::new("", " "), Style { split_at: vec![';'], words: vec![], joiner: ";".into() });
         assert_eq!(Style::default().names(&["A | B".into()]), ["A", "B"]);
     }
 
     #[test]
     fn form_text_round_trips() {
-        // Whatever separates the names, they are saved with "; ".
+        // Whatever separates the names, they are saved with ";".
         let v = from_text(Field::Artists, "S. Janaki,Ilaiyaraaja | Deva & Mano;").unwrap();
-        assert_eq!(v, Value::List(vec!["S. Janaki; Ilaiyaraaja; Deva; Mano".into()]));
-        assert_eq!(to_text(&v), "S. Janaki; Ilaiyaraaja; Deva; Mano");
+        assert_eq!(v, Value::List(vec!["S. Janaki;Ilaiyaraaja;Deva;Mano".into()]));
+        assert_eq!(to_text(&v), "S. Janaki;Ilaiyaraaja;Deva;Mano");
         assert_eq!(from_text(Field::Genres, " ; ").unwrap(), Value::List(vec![]));
-        assert_eq!(tidy(&["A".into(), "B, A".into()]), vec!["A; B".to_string()]);
-        assert_eq!(to_text(&Value::List(vec!["A".into(), "B,C".into()])), "A; B; C");
+        assert_eq!(tidy(&["A".into(), "B, A".into()]), vec!["A;B".to_string()]);
+        assert_eq!(to_text(&Value::List(vec!["A".into(), "B,C".into()])), "A;B;C");
         assert_eq!(from_text(Field::Year, " ").unwrap(), Value::Number(None));
         assert!(from_text(Field::Year, "19x").is_err());
     }

@@ -15,7 +15,7 @@ mod mkv;
 mod mp4;
 
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
@@ -23,6 +23,7 @@ use halo_tags::{Field, Tags, Value};
 
 use crate::folder::{ext, Progress};
 use crate::names;
+use crate::storage::{self, Beside};
 
 pub const EXTENSIONS: [&str; 5] = ["mkv", "webm", "mp4", "m4v", "mov"];
 
@@ -174,7 +175,7 @@ impl Plan {
 }
 
 fn plan(path: &Path, edit: &Edit) -> Result<Plan, String> {
-    let mut f = File::open(path).map_err(|e| e.to_string())?;
+    let mut f = storage::open(path).map_err(|e| e.to_string())?;
     let plan = match is_mkv(path) {
         true => mkv::plan(&mut f, edit),
         false => mp4::plan(&mut f, edit),
@@ -202,7 +203,7 @@ pub fn cover(path: &Path) -> Result<Option<Vec<u8>>, String> {
 }
 
 fn read_as(path: &Path, mkv: bool) -> Result<(Info, Option<Vec<u8>>), String> {
-    let mut f = File::open(path).map_err(|e| e.to_string())?;
+    let mut f = storage::open(path).map_err(|e| e.to_string())?;
     if mkv { mkv::read(&mut f) } else { mp4::read(&mut f) }
 }
 
@@ -217,7 +218,7 @@ pub fn write(
     progress: &Progress,
 ) -> Result<(), String> {
     // Through links, so that the copy replaces the real file.
-    let path = &path.canonicalize().map_err(|e| e.to_string())?;
+    let path = &storage::of(path).resolve(path).map_err(|e| e.to_string())?;
     let edit = Edit { fields, tracks };
     let plan = plan(path, &edit)?;
     let mkv = is_mkv(path);
@@ -263,20 +264,24 @@ fn by_copy(
     verify: impl Fn(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
     let err = |e: std::io::Error| format!("Can't write the copy: {e}");
-    let mut from = File::open(path).map_err(err)?;
-    let meta = from.metadata().map_err(err)?;
+    let mut from = storage::open(path).map_err(err)?;
+    let meta = storage::meta(path).map_err(err)?;
     let dir = path.parent().unwrap_or(Path::new("."));
-    let need = plan.len.max(meta.len());
-    let free = fs4::available_space(dir).map_err(err)?;
-    if free < need + 16 * 1024 * 1024 {
+    let need = plan.len.max(meta.len);
+    let free = match storage::of(path).free_space(dir) {
+        // Then the copy fails when the space runs out.
+        Err(e) if e.kind() == ErrorKind::Unsupported => u64::MAX,
+        r => r.map_err(err)?,
+    };
+    if free < need.saturating_add(16 * 1024 * 1024) {
         return Err(format!("Not enough free space for a safe copy: {} needed, {} free.", size(need), size(free)));
     }
     progress.bytes.store(0, Ordering::Relaxed);
-    progress.bytes_total.store(2 * meta.len(), Ordering::Relaxed);
+    progress.bytes_total.store(2 * meta.len, Ordering::Relaxed);
     // Deleted by itself unless it takes the original's place.
-    let mut tmp = tempfile::Builder::new().prefix(COPY).tempfile_in(dir).map_err(err)?;
+    let mut tmp = Beside::new(path, COPY).map_err(err)?;
     // After a crash nothing would delete it: note where it is.
-    let note = tmp.path().to_str().map(|p| keep(journals, ".copy", p.as_bytes())).transpose().map_err(err)?;
+    let note = tmp.path.to_str().map(|p| keep(journals, ".copy", p.as_bytes())).transpose().map_err(err)?;
     let _note = Note(note);
     let mut buf = vec![0; 4 << 20];
     loop {
@@ -284,11 +289,11 @@ fn by_copy(
         if n == 0 {
             break;
         }
-        tmp.write_all(&buf[..n]).map_err(err)?;
+        tmp.file().write_all(&buf[..n]).map_err(err)?;
         progress.bytes.fetch_add(n as u64, Ordering::Relaxed);
     }
-    plan.write(tmp.as_file_mut(), meta.len()).map_err(err)?;
-    let mut copy = File::open(tmp.path()).map_err(err)?;
+    plan.write(tmp.file(), meta.len).map_err(err)?;
+    let mut copy = storage::open(&tmp.path).map_err(err)?;
     let mut other = vec![0; buf.len()];
     for (start, end) in &plan.media {
         from.seek(SeekFrom::Start(*start)).map_err(err)?;
@@ -305,16 +310,14 @@ fn by_copy(
             progress.bytes.fetch_add(n as u64, Ordering::Relaxed);
         }
     }
-    verify(tmp.path())?;
+    verify(&tmp.path)?;
     // Someone else wrote to the video meanwhile: don't throw that away.
-    let now = std::fs::metadata(path).map_err(err)?;
-    if now.len() != meta.len() || now.modified().ok() != meta.modified().ok() {
+    let now = storage::meta(path).map_err(err)?;
+    if (now.len, now.modified) != (meta.len, meta.modified) {
         return Err("The video changed while it was being saved; the original was kept.".into());
     }
     drop((from, copy));
-    tmp.as_file().set_permissions(meta.permissions()).map_err(err)?;
-    tmp.persist(path).map_err(|e| err(e.error))?;
-    Ok(())
+    tmp.replace(path).map_err(err)
 }
 
 const COPY: &str = ".tagsmith-";
@@ -345,7 +348,7 @@ const MAGIC: &[u8; 8] = b"TAGSMJ01";
 
 fn directly(path: &Path, plan: &Plan, journals: &Path, verify: impl Fn(&Path) -> Result<(), String>) -> Result<(), String> {
     let err = |e: std::io::Error| format!("Can't write the video: {e}");
-    let mut f = File::options().read(true).write(true).open(path).map_err(err)?;
+    let mut f = storage::open_to_write(path).map_err(err)?;
     let old_len = f.metadata().map_err(err)?.len();
     let mut old = Vec::new();
     for (at, bytes) in &plan.patches {
@@ -382,7 +385,11 @@ struct Journal {
 fn keep(dir: &Path, suffix: &str, bytes: &[u8]) -> std::io::Result<Kept> {
     std::fs::create_dir_all(dir)?;
     let (mut f, path) = tempfile::Builder::new().suffix(suffix).tempfile_in(dir)?.keep().map_err(|e| e.error)?;
-    f.lock()?;
+    match f.lock() {
+        // Not on every system: there only one Tagsmith runs at a time.
+        Err(e) if e.kind() == ErrorKind::Unsupported => {}
+        r => r?,
+    }
     f.write_all(bytes)?;
     f.sync_all()?;
     Ok(Kept(path, f))
@@ -449,7 +456,7 @@ impl Journal {
     /// every changed place? If not, someone replaced it, and the old bytes
     /// would damage it.
     fn fits(&self) -> std::io::Result<bool> {
-        let mut f = File::open(&self.path)?;
+        let mut f = storage::open(&self.path)?;
         let len = f.metadata()?.len();
         if len < self.len.min(self.new_len) || len > self.len.max(self.new_len) {
             return Ok(false);
@@ -468,7 +475,7 @@ impl Journal {
     }
 
     fn undo(&self) -> std::io::Result<()> {
-        let mut f = File::options().write(true).open(&self.path)?;
+        let mut f = storage::open_to_write(&self.path)?;
         for (at, bytes) in &self.old {
             f.seek(SeekFrom::Start(*at))?;
             f.write_all(bytes)?;
@@ -487,7 +494,7 @@ pub fn recover(journals: &Path) -> Vec<(PathBuf, Result<(), String>)> {
         let p = e.path();
         let Ok(mut f) = File::open(&p) else { continue };
         // Locked: another Tagsmith is saving right now.
-        if !matches!(ext(&p).as_str(), "journal" | "copy") || f.try_lock().is_err() {
+        if !matches!(ext(&p).as_str(), "journal" | "copy") || is_locked(&f) {
             continue;
         }
         let mut b = Vec::new();
@@ -497,8 +504,8 @@ pub fn recover(journals: &Path) -> Vec<(PathBuf, Result<(), String>)> {
         let mut over = true;
         if ext(&p) == "copy" {
             let copy = PathBuf::from(String::from_utf8_lossy(&b).into_owned());
-            if copy.file_name().is_some_and(|n| n.to_string_lossy().starts_with(COPY)) {
-                let _ = std::fs::remove_file(copy);
+            if copy.file_name().is_some_and(|n| n.to_string_lossy().starts_with(COPY)) && !storage::is_waiting(&copy) {
+                let _ = storage::of(&copy).remove(&copy);
             }
         } else if let Some(j) = Journal::parse(&b) {
             // (Otherwise it was never finished: nothing had been changed.)
@@ -507,7 +514,7 @@ pub fn recover(journals: &Path) -> Vec<(PathBuf, Result<(), String>)> {
                 Ok(false) => Err("It was changed by something else since.".into()),
                 Err(e) => Err(e.to_string()),
             };
-            over = r.is_ok() || j.path.exists();
+            over = r.is_ok() || storage::exists(&j.path);
             out.push((j.path, r));
         }
         drop(f);
@@ -516,6 +523,14 @@ pub fn recover(journals: &Path) -> Vec<(PathBuf, Result<(), String>)> {
         }
     }
     out
+}
+
+fn is_locked(f: &File) -> bool {
+    match f.try_lock() {
+        Ok(()) => false,
+        Err(std::fs::TryLockError::WouldBlock) => true,
+        Err(std::fs::TryLockError::Error(e)) => e.kind() != ErrorKind::Unsupported,
+    }
 }
 
 fn read_at(f: &mut File, at: u64, n: u64) -> Result<Vec<u8>, String> {

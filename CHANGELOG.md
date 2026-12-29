@@ -6,13 +6,19 @@ Add a line under the top heading (the version `dev` carries) with every change a
 
 ## 0.1.1
 
+- Halo Tagsmith for **Android** (12 and newer), on phones and tablets, with everything the desktop app does. Pick a folder once and edit its music, audiobooks and videos. Two APKs: ARMv8 for nearly every phone, ARMv7 for old 32-bit ones.
+- Large folders open quickly on Android: only the part of a song with its tags is read, not the whole file. The bar counts live: the files found, then how many of them are read.
+- Suggested titles for videos, from the folder and file names: show, season, episode and title for a series, also in its audio and subtitle names, and the title and year of a film. Look at them first, then use them.
+- Lists of videos show the file name first.
+- A video's IMDb ID is kept in its comment. An option, off at first, puts it in the file name too.
+- More ways to separate names, in Settings: the word "and", and any characters or words of your own.
 - MP3s that couldn't be saved ("No format could be determined"): what was left of an older tag between the tag and the sound becomes empty room in the tag. The sound isn't moved or touched. MP3s with two tags, or a lot of empty room after the tag, save too.
 - Songs that showed about 20 minutes in the player now show their real length: it comes from the file's own frame count, not the decoder's guess.
 - Files that other programs left with junk in front (MP3, AAC, FLAC, Ogg, Opus, WAV, AIFF) or after the end (M4A, M4B) can be saved: the junk is cut off, the sound stays the same. When a file can't be read at all because of it, **Repair** does this.
 - The online cover search for music and audiobooks has a **Year** box, filled from the file's Year tag. Covers of that year's release come first; the others still show, as the year in a file is sometimes a re-release's. Clear it to search any year.
 - A **Settings** page (the gear at the top right). Every option starts as Tagsmith worked so far, and all of them can be changed: theme; which characters separate names (comma, semicolon, bar, ampersand, colon, slash) and what is written between them when saving; tidying a saved file's other names; name suggestions while typing; pointing out tags that look wrong; how videos are saved; mending damaged files; the language of covers; the TMDB key; the player's volume; the lists of recent folders. **Reset to defaults** puts every option back; your folders and TMDB key stay.
 - A new app icon, drawn as SVG: lines of tags in two-tone blue, and a pink music note whose head is a price tag.
-- Names are saved with "; " between them, the separator most players (Android ones too) split on. Type them with a comma, `|`, `&`, `:` or `;`: Saving writes "; ". The other name fields of a file you save are tidied the same way.
+- Names are saved with ";" between them, the separator most players (Android ones too) split on; Settings has others. Type them with a comma, `|`, `&`, `:` or `;`: Saving writes ";". The other name fields of a file you save are tidied the same way.
 - Clearer messages for files that can't be read or saved: an empty file, a damaged or cut-short file, or a file named as the wrong kind ("This is really an M4A file, named .mp3. Rename it to .m4a").
 - Tagsmith is now a working tag editor: open a folder and edit the tags of its music and audiobooks. Every change is written into the files.
 - Filter by any field, tick a group of names (**Similar** finds other spellings) and rename them all at once.
