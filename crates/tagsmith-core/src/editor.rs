@@ -538,11 +538,22 @@ impl Editor {
                 None if self.tracks_follow => self.followed(e, t).map(|n| (t.id, n)),
                 None => None,
             };
-            let tracks = e.tracks.iter().filter_map(named).filter(|(id, n)| !e.tracks.iter().any(|t| t.id == *id && t.name == *n)).collect();
+            let tracks: Vec<_> = e.tracks.iter().filter_map(named).filter(|(id, n)| !e.tracks.iter().any(|t| t.id == *id && t.name == *n)).collect();
             let rename = match &self.file_edit {
                 Some(name) if self.selected.len() == 1 => Some(rename::to(&e.path, name)?),
                 _ => None,
             };
+            // A file being saved gets its other names written with "; " too.
+            if !fields.is_empty() && self.mode != Mode::Video {
+                for f in Field::ALL.into_iter().filter(|f| f.kind() == halo_tags::Kind::List) {
+                    if let Value::List(l) = e.tags.get(f) {
+                        let tidy = names::tidy(&l);
+                        if tidy != l && !fields.iter().any(|(of, _)| *of == f) {
+                            fields.push((f, Value::List(tidy)));
+                        }
+                    }
+                }
+            }
             out.push(Change { path: e.path.clone(), fields, tracks, rename });
         }
         if let Some(c) = &self.cover_edit {

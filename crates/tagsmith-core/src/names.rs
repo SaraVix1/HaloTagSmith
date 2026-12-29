@@ -153,24 +153,35 @@ fn distance(a: &[char], b: &[char]) -> usize {
     prev[b.len()]
 }
 
-/// The text shown for a value in a form: list items joined with "; ".
+/// How names are written: one value, "; " between names, the separator most
+/// players (Android ones too) split on.
+pub const SEPARATOR: &str = "; ";
+
+/// `items` as they are saved: every name (split at any of `DELIMITERS`) in one
+/// value, joined with `SEPARATOR`.
+pub fn tidy(items: &[String]) -> Vec<String> {
+    let names = split(items);
+    if names.is_empty() { Vec::new() } else { vec![names.join(SEPARATOR)] }
+}
+
+/// The text shown for a value in a form: names joined with "; ".
 pub fn to_text(v: &Value) -> String {
     match v {
         Value::Text(t) => t.clone().unwrap_or_default(),
         Value::Number(n) => n.map(|n| n.to_string()).unwrap_or_default(),
-        Value::List(l) => l.join("; "),
+        Value::List(l) => split(l).join(SEPARATOR),
         Value::Pictures(_) => String::new(),
     }
 }
 
-/// The value typed into a form (empty clears the field). Only ";" separates
-/// list items, so "Earth, Wind & Fire" can be typed as one artist.
+/// The value typed into a form (empty clears the field). Names may be
+/// separated by any of `DELIMITERS`; they are saved with "; ".
 pub fn from_text(field: Field, s: &str) -> Result<Value, String> {
     let s = s.trim();
     Ok(match field.kind() {
         Kind::Text => Value::Text((!s.is_empty()).then(|| s.to_string())),
         Kind::List => {
-            Value::List(s.split(';').map(str::trim).filter(|p| !p.is_empty()).map(String::from).collect())
+            Value::List(tidy(&[s.to_string()]))
         }
         Kind::Number if s.is_empty() => Value::Number(None),
         Kind::Number => {
@@ -287,9 +298,13 @@ mod tests {
 
     #[test]
     fn form_text_round_trips() {
-        let v = from_text(Field::Artists, "Earth, Wind & Fire; Deva;").unwrap();
-        assert_eq!(v, Value::List(vec!["Earth, Wind & Fire".into(), "Deva".into()]));
-        assert_eq!(to_text(&v), "Earth, Wind & Fire; Deva");
+        // Whatever separates the names, they are saved with "; ".
+        let v = from_text(Field::Artists, "S. Janaki,Ilaiyaraaja | Deva & Mano;").unwrap();
+        assert_eq!(v, Value::List(vec!["S. Janaki; Ilaiyaraaja; Deva; Mano".into()]));
+        assert_eq!(to_text(&v), "S. Janaki; Ilaiyaraaja; Deva; Mano");
+        assert_eq!(from_text(Field::Genres, " ; ").unwrap(), Value::List(vec![]));
+        assert_eq!(tidy(&["A".into(), "B, A".into()]), vec!["A; B".to_string()]);
+        assert_eq!(to_text(&Value::List(vec!["A".into(), "B,C".into()])), "A; B; C");
         assert_eq!(from_text(Field::Year, " ").unwrap(), Value::Number(None));
         assert!(from_text(Field::Year, "19x").is_err());
     }

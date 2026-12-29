@@ -293,8 +293,9 @@ fn saves_exactly_what_the_form_shows() {
     let tags = |r: &Run, n: &str| r.app.editor.entries.iter().find(|e| e.path == r.path(n)).unwrap().tags.clone();
     let (a, b, c) = (tags(&r, "a.wav"), tags(&r, "b.wav"), tags(&r, "c.wav"));
     assert_eq!((a.title.as_deref(), b.title.as_deref()), (Some("One"), Some("Second")));
-    assert_eq!((a.artists.len(), b.artists.len(), c.artists.len()), (2, 2, 0));
-    assert_eq!(b.composers, ["Raja, Deva"], "untouched fields stay");
+    // Names are written as one value with "; ", whatever separated them.
+    assert_eq!((a.artists.clone(), b.artists.len(), c.artists.len()), (vec!["Singer A; Singer B".to_string()], 1, 0));
+    assert_eq!(b.composers, ["Raja; Deva"], "the other names of a saved file too");
     let has_cover = |n: &str| edit::cover(&r.path(n)).is_some();
     assert_eq!(["a.wav", "b.wav", "c.wav", "d.wav"].map(has_cover), [true, true, true, false]);
     assert!(edit::stage_cover(&r.path("a.wav"), r.dir.path()).is_err(), "not a picture");

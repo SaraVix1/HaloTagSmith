@@ -376,6 +376,6 @@ mod tests {
         known.pick("Ilayaraja", "Ilaiyaraaja");
         let all = [song("1.mp3", "", "Deva, Ilayaraja"), song("2.mp3", "", "Deva, Ilayaraja"), song("3.mp3", "", "Deva")];
         let s = find(Mode::Music, all.iter(), all.iter(), &known);
-        assert_eq!((s.len(), s[0].to.as_str(), s[0].why, s[0].files.len()), (1, "Deva, Ilaiyaraaja", Why::Spelling, 2));
+        assert_eq!((s.len(), s[0].to.as_str(), s[0].why, s[0].files.len()), (1, "Deva; Ilaiyaraaja", Why::Spelling, 2));
     }
 }
