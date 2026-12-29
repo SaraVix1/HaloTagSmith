@@ -84,13 +84,15 @@ impl Known {
     /// Names of this field that go with what is typed, the likeliest first.
     pub fn matches(&self, m: Mode, f: Field, typed: &str) -> Vec<String> {
         const SHOWN: usize = 6;
-        let typed = last_name(f, typed).1;
+        let (before, typed) = last_name(f, typed);
+        // Not one typed already.
+        let earlier: Vec<String> = before.split(names::DELIMITERS).map(names::key).collect();
         let want = names::key(typed);
         if want.is_empty() {
             return Vec::new();
         }
         let mut found: Vec<(u8, bool, &str)> = Vec::new();
-        for (name, state) in self.list(m, f) {
+        for (name, state) in self.list(m, f).filter(|(n, _)| !earlier.contains(&names::key(n))) {
             let word = || name.split(|c: char| !c.is_alphanumeric()).any(|w| names::key(w).starts_with(&want));
             let whole = names::key(name);
             let how = match () {
@@ -177,10 +179,11 @@ impl Known {
     }
 }
 
-/// What comes before the name being typed, and that name. Only lists hold more
-/// than one.
+/// What comes before the name being typed, and that name: after the last
+/// ",", ";", "&" or other separator, in fields of several names.
 fn last_name(f: Field, text: &str) -> (&str, &str) {
-    match text.rfind(';').filter(|_| f.kind() == Kind::List) {
+    let several = f.kind() == Kind::List || PEOPLE.contains(&f);
+    match text.rfind(names::DELIMITERS).filter(|_| several) {
         Some(i) => (&text[..=i], text[i + 1..].trim()),
         None => ("", text.trim()),
     }
@@ -217,6 +220,13 @@ mod tests {
         assert_eq!(m(&k, Field::Composers, "Raj; AR"), ["A. R. Rahman"]);
         assert_eq!(complete(Field::Composers, "Raj; AR", "A. R. Rahman"), "Raj; A. R. Rahman");
         assert_eq!(complete(Field::Album, "Ro; j", "Roja"), "Roja");
+        // After any separator, for the second, third… name.
+        assert_eq!(m(&k, Field::Composers, "Harris Jayaraj, ar"), ["A. R. Rahman"]);
+        assert_eq!(m(&k, Field::Composers, "Deva & Raj, Harris Jayaraj | ilay"), ["Ilayaraja"]);
+        assert_eq!(m(&k, Field::Composers, "Raj, ra"), ["A. R. Rahman"], "Raj is there already");
+        assert_eq!(complete(Field::Composers, "Harris Jayaraj, ar", "A. R. Rahman"), "Harris Jayaraj, A. R. Rahman");
+        assert_eq!(complete(Field::Composers, "Deva & ilay", "Ilayaraja"), "Deva & Ilayaraja");
+        assert_eq!(m(&k, Field::Album, "Hits, r"), Vec::<String>::new(), "an album is one name");
         assert!(m(&k, Field::Composers, "Harris Jayaraj").is_empty() && m(&k, Field::Composers, " ").is_empty());
         assert!(k.matches(Mode::Books, Field::Composers, "raj").is_empty());
     }

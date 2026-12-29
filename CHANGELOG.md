@@ -24,8 +24,8 @@ Add a line under the top heading (the version `dev` carries) with every change a
 - Suggestions for the selected files: tags with odd characters (site names, "320kbps", underscores, broken letters), album artists that differ from the rest of the album, and video audio and subtitle names without the video's title ("Other.Film.YTS", language Tamil → "Don - Tamil", keeping 5.1, SDH, Forced and the like). Take each one, all of them, or say it's right as it is.
 - Right-click a file in the list: play it, or show and select every file with the same album, artist, album artist, composer, genre, year or any other tag it has; each name of a list on its own. The filter list switches to that field with the name ticked, as if picked there. Ctrl+click adds to what is shown.
 - The player stays at the top of the form with several files selected too, and plays the first.
-- Volume for the player: a slider and a mute button, kept for the next start.
-- Names already known are offered while you type, each field with its own: Composer only suggests composers.
+- Volume for the player: a slider beside it, kept for the next start.
+- Names already known are offered while you type, each field with its own: Composer only suggests composers. Also for the second and later names, after a comma, ";", "&" or "|", without the ones typed already.
 - **Names** page: the names of every folder you open, remembered in a file of their own. When you press the button, new names are looked up online and other spellings suggested; the one you pick is kept, and can be written into the folder's files at once.
 - A poster attached to an MKV under any name is shown, kept and replaced as its cover.
 - Undo any save, see changes made outside Tagsmith by themselves, and pick a light or dark theme.

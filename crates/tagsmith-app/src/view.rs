@@ -776,10 +776,7 @@ fn listen(app: &App, n: usize) -> Option<El<'_>> {
     };
     let play = play_button(&now, path.clone());
     let volume = app.player.volume();
-    let speaker = match volume > 0.0 {
-        true => icon_button(Icon::Volume2, "Mute", Message::Mute),
-        false => icon_button(Icon::VolumeX, "Sound on", Message::Mute),
-    };
+    let speaker = icon(if volume > 0.0 { Icon::Volume2 } else { Icon::VolumeX }, 14.0).color(theme::t().muted_fg);
     let loud = slider(0.0..=1.0, volume, Message::Volume).step(0.02_f32).on_release(Message::VolumeSet).style(theme::slider).width(60);
     let controls = match now.path.is_some() {
         true => row![play, bar, muted(time), speaker, loud],

@@ -65,10 +65,9 @@ pub enum Message {
     SelectSame(Field, String),
     /// Select this one file and play it.
     PlayOnly(PathBuf),
-    /// The player's volume while dragged, then kept; or mute / unmute.
+    /// The player's volume while dragged, then kept.
     Volume(f32),
     VolumeSet,
-    Mute,
     SelectAll,
     /// Ctrl with this key.
     Shortcut(char),
@@ -337,8 +336,6 @@ pub struct App {
     pub rename_offset: f32,
     pub online: Option<Online>,
     pub player: Player,
-    /// The volume before muting.
-    unmuted: Option<f32>,
     /// Where the position bar is being dragged to.
     pub listen_to: Option<f32>,
     /// The file being saved goes on playing after that.
@@ -405,7 +402,6 @@ impl App {
             rename_offset: 0.0,
             online: None,
             player,
-            unmuted: None,
             listen_to: None,
             listen_again: None,
             searches: 0,
@@ -792,18 +788,6 @@ impl App {
             Message::VolumeSet => {
                 self.settings.volume = Some(self.player.volume());
                 settings::save(&self.settings);
-            }
-            Message::Mute => {
-                let v = self.player.volume();
-                match v > 0.0 {
-                    true => {
-                        self.unmuted = Some(v);
-                        self.player.set_volume(0.0);
-                    }
-                    // Back to what it was; half when dragged to nothing.
-                    false => self.player.set_volume(self.unmuted.take().filter(|b| *b > 0.0).unwrap_or(0.5)),
-                }
-                return self.update(Message::VolumeSet);
             }
             Message::ListenTo(s) => self.listen_to = Some(s),
             Message::ListenFrom => {
