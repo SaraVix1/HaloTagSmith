@@ -3925,6 +3925,7 @@ dependencies = [
  "fs4",
  "halo-tags",
  "image",
+ "lofty",
  "notify",
  "serde",
  "serde_json",

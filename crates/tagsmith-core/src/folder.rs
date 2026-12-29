@@ -63,7 +63,7 @@ impl Entry {
         });
         let (video::Info { tags, tracks }, error) = match read {
             Ok(i) => (i, None),
-            Err(e) => (video::Info::default(), Some(e)),
+            Err(e) => (video::Info::default(), Some(crate::trouble::explain(&path, e))),
         };
         Some(Entry { path, settled: stamp.settled(), stamp, tags, tracks, error })
     }

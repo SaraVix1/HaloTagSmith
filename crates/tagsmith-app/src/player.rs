@@ -136,7 +136,8 @@ fn open(path: &Path, volume: f32) -> Result<(Loaded, Option<Duration>), String> 
     // A damaged file can make a decoder panic.
     let source = std::panic::catch_unwind(|| Decoder::try_from(file));
     let source = source.ok().and_then(Result::ok).ok_or("This file can't be played.")?;
-    let length = source.total_duration().filter(|d| !d.is_zero());
+    // The file's own count first: decoders guess wrong for some MP3s.
+    let length = tagsmith_core::edit::length(path).or_else(|| source.total_duration().filter(|d| !d.is_zero()));
     let device = DeviceSinkBuilder::open_default_sink();
     let mut device = device.map_err(|_| "No sound output found.")?;
     device.log_on_drop(false);
@@ -342,5 +343,18 @@ mod tests {
         }
         // (That it can't be played shows that it was opened.)
         assert!(player.now().error.is_some(), "{:?}", player.now());
+    }
+
+    /// What the decoder says a real file is long: `TAGSMITH_LENGTH=/a.mp3`.
+    #[test]
+    #[ignore]
+    fn length_of_a_real_file() {
+        let p = std::env::var("TAGSMITH_LENGTH").unwrap();
+        let source = Decoder::try_from(File::open(&p).unwrap()).unwrap();
+        println!("{p}: decoder {:?}, file {:?}", source.total_duration(), tagsmith_core::edit::length(p.as_ref()));
+        let mut source = Decoder::try_from(File::open(&p).unwrap()).unwrap();
+        source.try_seek(Duration::from_secs(250)).unwrap();
+        let (rate, channels) = (source.sample_rate().get() as f64, source.channels().get() as f64);
+        println!("left after 250 s: {:.1} s", source.count() as f64 / rate / channels);
     }
 }

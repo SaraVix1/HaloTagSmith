@@ -670,6 +670,10 @@ fn form_pane(app: &App) -> El<'_> {
     top = top.push(text(heading).size(BODY).font(theme::SEMIBOLD).wrapping(text::Wrapping::WordOrGlyph));
     if let Some(e) = &first.error {
         col = col.push(text(format!("Can't read this file's tags: {e}")).size(SMALL).color(k.destructive));
+        if n == 1 && tagsmith_core::mend::problem(&first.path).is_some() {
+            let b = label_button(Some(Icon::Wrench), "Repair").style(theme::btn_outline).on_press(Message::Repair(first.path.clone()));
+            col = col.push(b);
+        }
         if n == 1 {
             return container(column![top, col.padding(14)]).width(FORM_W).height(Length::Fill).style(theme::sidebar).into();
         }

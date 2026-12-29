@@ -98,6 +98,16 @@ pub fn check(path: &Path, field: Field, v: &Value) -> Result<(), String> {
     }
 }
 
+/// How long the file plays, from its own headers (an MP3's frame count, for
+/// one): sound decoders can be far off there.
+pub fn length(path: &Path) -> Option<std::time::Duration> {
+    use lofty::config::ParseOptions;
+    use lofty::file::AudioFile;
+    let probe = lofty::probe::Probe::open(path).ok()?.options(ParseOptions::new().read_tags(false).read_cover_art(false));
+    let file = std::panic::catch_unwind(|| probe.read()).ok()?.ok()?;
+    Some(file.properties().duration()).filter(|d| !d.is_zero())
+}
+
 /// Refuse the whole save when a value doesn't fit one of the files: better
 /// than finding out halfway.
 pub fn check_all(changes: &[Change]) -> Result<(), String> {
@@ -129,7 +139,7 @@ pub fn apply(changes: &[Change], saving: &Saving, progress: &Progress) -> Outcom
                     renames.push((c.path.clone(), to.clone()));
                 }
             }
-            Err(e) => out.failed.push((c.path.clone(), e)),
+            Err(e) => out.failed.push((c.path.clone(), crate::trouble::explain(&c.path, e))),
         }
         progress.bytes_total.store(0, Ordering::Relaxed);
         progress.done.fetch_add(1, Ordering::Relaxed);
@@ -188,7 +198,21 @@ fn apply_one(c: &Change, covers: &Path) -> Result<Option<Change>, String> {
     if new.is_empty() {
         return Ok(None);
     }
-    crate::mp3::repair(&c.path)?;
+    // More tags after the first: the repair blanks them, so all that is shown
+    // goes into the one left.
+    if crate::mend::later_tags(&c.path).map_err(|e| e.to_string())? {
+        let rest: Vec<Field> = Field::ALL.into_iter().filter(|f| supports(&c.path, *f) && !new.iter().any(|(n, _)| n == f)).collect();
+        for f in rest {
+            let v = match f {
+                Field::Cover => keep_cover(path, covers)?,
+                _ => now.get(f),
+            };
+            if check(&c.path, f, &v).is_ok() {
+                new.push((f, v));
+            }
+        }
+    }
+    crate::mend::repair(&c.path)?;
     dates::repair(&c.path)?;
     halo_tags::write(path, &new)?;
     Ok(Some(Change { path: c.path.clone(), fields: old, ..Default::default() }))

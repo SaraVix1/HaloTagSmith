@@ -24,12 +24,13 @@ pub mod editor;
 pub mod folder;
 pub mod known;
 pub mod mode;
-mod mp3;
+pub mod mend;
 pub mod names;
 pub mod online;
 pub mod rename;
 pub mod settings;
 pub mod suggest;
+mod trouble;
 pub mod video;
 pub mod watch;
 

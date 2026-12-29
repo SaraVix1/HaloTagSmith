@@ -65,6 +65,9 @@ pub enum Message {
     SelectSame(Field, String),
     /// Select this one file and play it.
     PlayOnly(PathBuf),
+    /// Cut off what another program left around a file, then read it again.
+    Repair(PathBuf),
+    Repaired(Result<(), String>),
     /// The player's volume while dragged, then kept.
     Volume(f32),
     VolumeSet,
@@ -569,6 +572,15 @@ impl App {
                 let load = self.refresh();
                 return Task::batch([load, self.next_job()]);
             }
+            Message::Repair(path) => {
+                self.player.release();
+                return Task::perform(blocking(move || tagsmith_core::mend::repair(&path)), |r| Message::Repaired(r.and_then(|r| r)));
+            }
+            Message::Repaired(Ok(())) => {
+                self.note = Some(("Repaired. The sound is as it was.".into(), false));
+                return self.update(Message::FolderChanged);
+            }
+            Message::Repaired(Err(e)) => self.note = Some((e, true)),
             Message::FolderChanged => {
                 self.rescan = true;
                 return self.next_job();
