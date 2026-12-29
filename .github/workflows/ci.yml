@@ -107,7 +107,8 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates curl git build-essential pkg-config \
+            ca-certificates curl git build-essential pkg-config ffmpeg \
+            libasound2-dev \
             libxkbcommon-dev \
             libxkbcommon-x11-dev \
             libwayland-dev \
