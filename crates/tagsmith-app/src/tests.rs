@@ -737,3 +737,23 @@ fn suggestions_go_through_the_form() {
     r.send(Message::Edit(Field::AlbumArtists, "X".into()));
     assert!(r.app.editor.changes().unwrap().iter().all(|c| c.fields == [(Field::AlbumArtists, list("X"))]));
 }
+
+#[test]
+fn the_volume_is_kept_and_can_be_muted() {
+    let mut r = Run::new();
+    assert_eq!(r.app.player.volume(), 1.0);
+    r.send(Message::Volume(0.4));
+    r.send(Message::VolumeSet);
+    assert_eq!((r.app.player.volume(), r.app.settings.volume), (0.4, Some(0.4)));
+    r.send(Message::Mute);
+    assert_eq!((r.app.player.volume(), r.app.settings.volume), (0.0, Some(0.0)));
+    r.send(Message::Mute);
+    assert_eq!(r.app.player.volume(), 0.4);
+    // Dragged to nothing, then sound on: half.
+    r.send(Message::Volume(0.0));
+    r.send(Message::Mute);
+    assert_eq!(r.app.player.volume(), 0.5);
+    // The next start has it.
+    let again = App::new(Settings { volume: Some(0.3), ..Settings::default() });
+    assert_eq!(again.player.volume(), 0.3);
+}

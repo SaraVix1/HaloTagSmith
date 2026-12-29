@@ -24,6 +24,7 @@ enum Command {
     Load { path: PathBuf, at: Duration, playing: bool },
     Pause(bool),
     Seek(Duration),
+    Volume(f32),
     /// Close the file and the device, then answer.
     Stop(Sender<()>),
 }
@@ -33,11 +34,19 @@ pub fn can_play(path: &Path) -> bool {
     !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("opus"))
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Player {
     now: Arc<Mutex<Now>>,
     /// The thread that plays; started with the first file.
     thread: Arc<Mutex<Option<Sender<Command>>>>,
+    /// 0 to 1, kept for the files to come.
+    volume: Arc<Mutex<f32>>,
+}
+
+impl Default for Player {
+    fn default() -> Player {
+        Player { now: Arc::default(), thread: Arc::default(), volume: Arc::new(Mutex::new(1.0)) }
+    }
 }
 
 impl Player {
@@ -64,6 +73,18 @@ impl Player {
         }
         self.set(|n| n.position = to);
         self.send(Command::Seek(to));
+    }
+
+    pub fn volume(&self) -> f32 {
+        *self.volume.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn set_volume(&self, v: f32) {
+        let v = v.clamp(0.0, 1.0);
+        *self.volume.lock().unwrap_or_else(|e| e.into_inner()) = v;
+        if self.thread.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+            self.send(Command::Volume(v));
+        }
     }
 
     pub fn stop(&self) {
@@ -94,9 +115,9 @@ impl Player {
         let mut thread = self.thread.lock().unwrap_or_else(|e| e.into_inner());
         let tx = thread.get_or_insert_with(|| {
             let (tx, rx) = channel();
-            let now = self.now.clone();
+            let (now, volume) = (self.now.clone(), self.volume.clone());
             // (Without a thread, `send` fails and nothing plays.)
-            let _ = std::thread::Builder::new().name("player".into()).spawn(move || run(rx, now));
+            let _ = std::thread::Builder::new().name("player".into()).spawn(move || run(rx, now, volume));
             tx
         });
         let _ = tx.send(c);
@@ -110,7 +131,7 @@ struct Loaded {
     _device: MixerDeviceSink,
 }
 
-fn open(path: &Path) -> Result<(Loaded, Option<Duration>), String> {
+fn open(path: &Path, volume: f32) -> Result<(Loaded, Option<Duration>), String> {
     let file = File::open(path).map_err(|e| format!("Can't open the file: {e}"))?;
     // A damaged file can make a decoder panic.
     let source = std::panic::catch_unwind(|| Decoder::try_from(file));
@@ -121,11 +142,17 @@ fn open(path: &Path) -> Result<(Loaded, Option<Duration>), String> {
     device.log_on_drop(false);
     let sound = rodio::Player::connect_new(device.mixer());
     sound.pause();
+    sound.set_volume(heard(volume));
     sound.append(source);
     Ok((Loaded { path: path.to_path_buf(), sound, _device: device }, length))
 }
 
-fn run(commands: Receiver<Command>, now: Arc<Mutex<Now>>) {
+/// The slider's place as loudness: halfway sounds half as loud.
+fn heard(v: f32) -> f32 {
+    v * v
+}
+
+fn run(commands: Receiver<Command>, now: Arc<Mutex<Now>>, volume: Arc<Mutex<f32>>) {
     let mut loaded: Option<Loaded> = None;
     // What is shown may be about another file already: a command is waiting.
     let show = |path: &Path, f: &dyn Fn(&mut Now)| {
@@ -143,7 +170,7 @@ fn run(commands: Receiver<Command>, now: Arc<Mutex<Now>>) {
         match next {
             Ok(Command::Load { path, at, playing }) => {
                 drop(loaded.take());
-                match open(&path) {
+                match open(&path, *volume.lock().unwrap_or_else(|e| e.into_inner())) {
                     Ok((l, length)) => {
                         if !at.is_zero() {
                             let _ = l.sound.try_seek(at);
@@ -168,6 +195,11 @@ fn run(commands: Receiver<Command>, now: Arc<Mutex<Now>>) {
             Ok(Command::Seek(to)) => {
                 if let Some(l) = &loaded {
                     let _ = l.sound.try_seek(to);
+                }
+            }
+            Ok(Command::Volume(v)) => {
+                if let Some(l) = &loaded {
+                    l.sound.set_volume(heard(v));
                 }
             }
             Ok(Command::Stop(done)) => {

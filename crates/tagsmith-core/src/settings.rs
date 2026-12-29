@@ -27,6 +27,8 @@ pub struct Settings {
     pub tmdb_key: String,
     /// Of the covers searched online.
     pub cover_language: Language,
+    /// Of the player, 0 to 1; none = full.
+    pub volume: Option<f32>,
 }
 
 impl Settings {

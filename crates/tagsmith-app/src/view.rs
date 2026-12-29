@@ -775,9 +775,15 @@ fn listen(app: &App, n: usize) -> Option<El<'_>> {
         false => "Listen".into(),
     };
     let play = play_button(&now, path.clone());
+    let volume = app.player.volume();
+    let speaker = match volume > 0.0 {
+        true => icon_button(Icon::Volume2, "Mute", Message::Mute),
+        false => icon_button(Icon::VolumeX, "Sound on", Message::Mute),
+    };
+    let loud = slider(0.0..=1.0, volume, Message::Volume).step(0.02_f32).on_release(Message::VolumeSet).style(theme::slider).width(60);
     let controls = match now.path.is_some() {
-        true => row![play, bar, muted(time)],
-        false => row![play, muted(time)],
+        true => row![play, bar, muted(time), speaker, loud],
+        false => row![play, muted(time), space().width(Length::Fill), speaker, loud],
     };
     let controls = controls.spacing(8).align_y(Alignment::Center);
     let mut col = column![controls].spacing(2);

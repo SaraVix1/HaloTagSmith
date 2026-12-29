@@ -65,6 +65,10 @@ pub enum Message {
     SelectSame(Field, String),
     /// Select this one file and play it.
     PlayOnly(PathBuf),
+    /// The player's volume while dragged, then kept; or mute / unmute.
+    Volume(f32),
+    VolumeSet,
+    Mute,
     SelectAll,
     /// Ctrl with this key.
     Shortcut(char),
@@ -333,6 +337,8 @@ pub struct App {
     pub rename_offset: f32,
     pub online: Option<Online>,
     pub player: Player,
+    /// The volume before muting.
+    unmuted: Option<f32>,
     /// Where the position bar is being dragged to.
     pub listen_to: Option<f32>,
     /// The file being saved goes on playing after that.
@@ -367,6 +373,8 @@ fn load_thumbs(n: u64, c: usize, first: usize, pictures: &[Found]) -> Task<Messa
 impl App {
     pub fn new(settings: Settings) -> App {
         theme::set_dark(!settings.light);
+        let player = Player::default();
+        player.set_volume(settings.volume.unwrap_or(1.0));
         App {
             settings,
             folder: None,
@@ -396,7 +404,8 @@ impl App {
             renaming: None,
             rename_offset: 0.0,
             online: None,
-            player: Player::default(),
+            player,
+            unmuted: None,
             listen_to: None,
             listen_again: None,
             searches: 0,
@@ -778,6 +787,23 @@ impl App {
                     true if !now.position.is_zero() => self.player.pause(false),
                     _ => self.player.load(path, Duration::ZERO, true),
                 }
+            }
+            Message::Volume(v) => self.player.set_volume(v),
+            Message::VolumeSet => {
+                self.settings.volume = Some(self.player.volume());
+                settings::save(&self.settings);
+            }
+            Message::Mute => {
+                let v = self.player.volume();
+                match v > 0.0 {
+                    true => {
+                        self.unmuted = Some(v);
+                        self.player.set_volume(0.0);
+                    }
+                    // Back to what it was; half when dragged to nothing.
+                    false => self.player.set_volume(self.unmuted.take().filter(|b| *b > 0.0).unwrap_or(0.5)),
+                }
+                return self.update(Message::VolumeSet);
             }
             Message::ListenTo(s) => self.listen_to = Some(s),
             Message::ListenFrom => {
