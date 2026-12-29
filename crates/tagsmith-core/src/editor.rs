@@ -322,8 +322,49 @@ impl Editor {
         suggest::find(self.mode, self.targets().take(MOST_SUGGESTED), self.entries.iter().filter(|e| self.in_mode(e)), known)
     }
 
+    /// Audio and subtitle names of the selected videos without their title in
+    /// them, as they stand in the form, so a new title counts. Only when the
+    /// name would be the same in all of them, as a track has one box.
+    pub fn track_suggestions(&self, known: &Known) -> Vec<Suggestion> {
+        let Some(list) = self.tracks().filter(|_| self.mode == Mode::Video) else { return Vec::new() };
+        let files: Vec<&Entry> = self.targets().take(MOST_SUGGESTED).collect();
+        let (mut audio, mut subtitles, mut out) = (0, 0, Vec::new());
+        for (t, _) in list {
+            let (kind, n) = match t.kind {
+                TrackKind::Audio => ("Audio", &mut audio),
+                _ => ("Subtitle", &mut subtitles),
+            };
+            *n += 1;
+            if self.track_edits.contains_key(&t.id) {
+                continue;
+            }
+            let one = |e: &Entry| {
+                let t = e.tracks.iter().find(|o| o.id == t.id)?;
+                let name = self.tracks_follow.then(|| self.followed(e, t)).flatten().unwrap_or_else(|| t.name.clone());
+                let (to, why) = suggest::track_name(&self.title_of(e)?, &t.language, &name)?;
+                Some((name, to, why))
+            };
+            let mut all = files.iter().map(|e| one(e));
+            let Some(Some((from, to, why))) = all.next() else { continue };
+            if all.all(|o| o.as_ref().is_some_and(|(f, t, _)| *f == from && *t == to)) && !known.is_kept(self.mode, Field::Title, &from, &to) {
+                let files = files.iter().map(|e| e.path.clone()).collect();
+                out.push(Suggestion { field: Field::Title, track: Some((t.id, format!("{kind} {n}"))), from, to, why, files });
+            }
+        }
+        out
+    }
+
+    /// The title of `e` as it stands in the form.
+    fn title_of(&self, e: &Entry) -> Option<String> {
+        let row = self.row_edits.get(&(e.path.clone(), FieldOrder(Field::Title)));
+        row.or_else(|| self.edits.get(&FieldOrder(Field::Title))).or(e.tags.title.as_ref()).cloned()
+    }
+
     /// Put a suggestion into the form; Save writes it.
     pub fn accept(&mut self, s: &Suggestion) {
+        if let Some((id, _)) = &s.track {
+            return self.edit_track(*id, s.to.clone());
+        }
         if !self.per_file(s.field) && self.targets().count() == s.files.len() {
             return self.edit(s.field, s.to.clone());
         }

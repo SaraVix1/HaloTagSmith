@@ -197,6 +197,11 @@ pub fn retitle(text: &str, old: &str, new: &str) -> Option<String> {
     Some(format!("{}{new}{}", &text[..from], &text[to..]))
 }
 
+/// Whether `what` is in `text` as whole words, in capitals or not.
+pub fn has_words(text: &str, what: &str) -> bool {
+    find_words(text, what).is_some()
+}
+
 /// Where `what` stands in `text` as whole words, in capitals or not.
 fn find_words(text: &str, what: &str) -> Option<(usize, usize)> {
     let same = |a: char, b: char| a == b || a.to_lowercase().eq(b.to_lowercase());

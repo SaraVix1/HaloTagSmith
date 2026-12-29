@@ -826,7 +826,8 @@ fn matches(app: &App, of: Typing) -> El<'_> {
 fn suggestions(app: &App, selected: usize) -> Option<El<'_>> {
     const SHOWN: usize = 6;
     let k = theme::t();
-    let all = app.suggestions().count();
+    let list = app.suggestions();
+    let all = list.len();
     if all == 0 {
         return None;
     }
@@ -837,16 +838,17 @@ fn suggestions(app: &App, selected: usize) -> Option<El<'_>> {
         head = head.push(b.on_press(Message::AcceptAll));
     }
     let mut col = column![head.spacing(6).align_y(Alignment::Center).height(22)].spacing(8);
-    for s in app.suggestions().take(SHOWN) {
-        let mut what = format!("{}: {}", app.editor.mode.label(s.field), s.why.label());
+    for s in list.into_iter().take(SHOWN) {
+        let field = s.track.as_ref().map_or(app.editor.mode.label(s.field), |(_, name)| name.as_str());
+        let mut what = format!("{field}: {}", s.why.label());
         if selected > 1 {
             what = format!("{what}, {}", count(s.files.len()));
         }
-        let from = if s.from.is_empty() { "(empty)" } else { s.from.as_str() };
+        let from = if s.from.is_empty() { "(empty)".to_string() } else { s.from.clone() };
         let value = |s| text(s).size(13).wrapping(text::Wrapping::WordOrGlyph);
         col = col.push(
             row![
-                column![muted(what), value(from).color(k.muted_fg), value(s.to.as_str())].spacing(1).width(Length::Fill),
+                column![muted(what), value(from).color(k.muted_fg), value(s.to.clone())].spacing(1).width(Length::Fill),
                 small_icon(Icon::Check, "Use the lower one", Message::Accept(s.clone())),
                 small_icon(Icon::X, "It's right as it is", Message::KeepTag(s.clone())),
             ]

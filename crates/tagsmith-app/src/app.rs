@@ -677,7 +677,7 @@ impl App {
             }
             Message::Accept(s) => self.editor.accept(&s),
             Message::AcceptAll => {
-                for s in self.suggestions().cloned().collect::<Vec<_>>() {
+                for s in self.suggestions() {
                     self.editor.accept(&s);
                 }
             }
@@ -685,6 +685,7 @@ impl App {
                 self.known.keep(self.editor.mode, s.field, &s.from, &s.to);
                 settings::save_names(&self.known);
                 self.suggestions.retain(|o| *o != s);
+                // (Those for tracks are worked out again, and now left out.)
             }
             Message::ClearField(f) => {
                 self.editor.clear_field(f);
@@ -1305,9 +1306,11 @@ impl App {
         self.editor.targets().filter(|e| self.editor.mode != Mode::Video && e.error.is_none() && player::can_play(&e.path))
     }
 
-    /// Suggestions for the selected files, without those for what is edited.
-    pub fn suggestions(&self) -> impl Iterator<Item = &Suggestion> {
-        self.suggestions.iter().filter(|s| !self.editor.is_edited(s.field))
+    /// Suggestions for the selected files, without those for what is edited;
+    /// those for track names as the form stands.
+    pub fn suggestions(&self) -> Vec<Suggestion> {
+        let fields = self.suggestions.iter().filter(|s| !self.editor.is_edited(s.field)).cloned();
+        fields.chain(self.editor.track_suggestions(&self.known)).collect()
     }
 
     fn suggest(&mut self) {

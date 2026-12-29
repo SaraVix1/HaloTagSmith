@@ -355,3 +355,21 @@ fn an_episode_with_a_leading_zero_can_be_saved() {
         assert_eq!(video::read(&p).unwrap().tags.series_part.unwrap().trim_start_matches('0'), "1");
     }
 }
+
+#[test]
+fn wrong_track_names_get_the_title() {
+    use tagsmith_core::suggest::track_name;
+    let dir = tempfile::tempdir().unwrap();
+    for ext in ["mkv", "mp4"] {
+        let p = dir.path().join(format!("Don.{ext}"));
+        let names = ["-metadata:s:a:0", "title=Other.Film.2019.1080p - YTS", "-metadata:s:a:1", "title=Don - English",
+            "-metadata:s:s:0", "title=Other Film SDH", "-metadata:s:s:0", "language=eng", "-metadata:s:s:1", "title=Tamil Forced"];
+        if !make(&p, &names) {
+            return;
+        }
+        let info = video::read(&p).unwrap();
+        let got: Vec<_> = info.tracks[1..].iter().map(|t| track_name("Don", &t.language, &t.name).map(|s| s.0)).collect();
+        let want = [Some("Don - Tamil"), None, Some("Don - English SDH"), Some("Don - Tamil Forced")];
+        assert_eq!(got, want.map(|w| w.map(String::from)), "{ext}: {:?}", info.tracks);
+    }
+}

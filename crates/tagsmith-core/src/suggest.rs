@@ -19,6 +19,8 @@ pub enum Why {
     Spelling,
     /// The rest of the album has another one.
     Album,
+    /// An audio or subtitle name without the video's title.
+    Track,
 }
 
 impl Why {
@@ -27,6 +29,7 @@ impl Why {
             Why::Odd => "odd characters",
             Why::Spelling => "spelling",
             Why::Album => "not as in the rest of the album",
+            Why::Track => "not the video's title",
         }
     }
 }
@@ -34,6 +37,9 @@ impl Why {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Suggestion {
     pub field: Field,
+    /// For an audio or subtitle name: the track, and what it is called in the
+    /// form ("Audio 1"). `field` is then the title.
+    pub track: Option<(u64, String)>,
     pub from: String,
     pub to: String,
     pub why: Why,
@@ -91,11 +97,71 @@ pub fn find<'a>(m: Mode, files: impl Iterator<Item = &'a Entry>, all: impl Itera
             }
             match out.iter_mut().find(|s| s.field == f && s.from == from && s.to == to) {
                 Some(s) => s.files.push(e.path.clone()),
-                None => out.push(Suggestion { field: f, from, to, why, files: vec![e.path.clone()] }),
+                None => out.push(Suggestion { field: f, track: None, from, to, why, files: vec![e.path.clone()] }),
             }
         }
     }
     out
+}
+
+/// Languages as names, by their two- and three-letter codes (both of those
+/// there are for some).
+const LANGUAGES: [(&str, &[&str]); 40] = [
+    ("Tamil", &["ta", "tam"]), ("Telugu", &["te", "tel"]), ("Hindi", &["hi", "hin"]), ("Malayalam", &["ml", "mal"]),
+    ("Kannada", &["kn", "kan"]), ("Bengali", &["bn", "ben"]), ("Marathi", &["mr", "mar"]), ("Gujarati", &["gu", "guj"]),
+    ("Punjabi", &["pa", "pan"]), ("Urdu", &["ur", "urd"]), ("Odia", &["or", "ori", "ory"]), ("Sinhala", &["si", "sin"]),
+    ("Sanskrit", &["sa", "san"]), ("Assamese", &["as", "asm"]), ("Nepali", &["ne", "nep"]), ("English", &["en", "eng"]),
+    ("French", &["fr", "fre", "fra"]), ("German", &["de", "ger", "deu"]), ("Spanish", &["es", "spa"]), ("Italian", &["it", "ita"]),
+    ("Portuguese", &["pt", "por"]), ("Russian", &["ru", "rus"]), ("Japanese", &["ja", "jpn"]), ("Korean", &["ko", "kor"]),
+    ("Chinese", &["zh", "chi", "zho"]), ("Arabic", &["ar", "ara"]), ("Thai", &["th", "tha"]), ("Indonesian", &["id", "ind"]),
+    ("Malay", &["ms", "may", "msa"]), ("Vietnamese", &["vi", "vie"]), ("Turkish", &["tr", "tur"]), ("Dutch", &["nl", "dut", "nld"]),
+    ("Swedish", &["sv", "swe"]), ("Norwegian", &["no", "nor", "nob"]), ("Danish", &["da", "dan"]), ("Finnish", &["fi", "fin"]),
+    ("Polish", &["pl", "pol"]), ("Hebrew", &["he", "heb"]), ("Greek", &["el", "gre", "ell"]), ("Persian", &["fa", "per", "fas"]),
+];
+
+/// What tells one track from another, as it is written.
+const DETAILS: [&str; 11] = ["Original", "Dubbed", "Commentary", "Forced", "SDH", "CC", "Signs", "Songs", "Stereo", "Mono", "Atmos"];
+
+/// "Tamil" for "tam", "ta" or "ta-IN"; empty for none or one not known.
+pub fn language(code: &str) -> &'static str {
+    let code = code.split(['-', '_']).next().unwrap_or_default().to_ascii_lowercase();
+    LANGUAGES.iter().find(|(_, codes)| codes.contains(&code.as_str())).map_or("", |(name, _)| name)
+}
+
+/// What an audio or subtitle track called `name` may be called in a video
+/// titled `title`: "Don - Tamil 5.1", from its language and what it said of
+/// itself. `None` when the title is in it already and nothing odd is.
+pub fn track_name(title: &str, code: &str, name: &str) -> Option<(String, Why)> {
+    let (title, name) = (title.trim(), name.trim());
+    if title.is_empty() || name.is_empty() {
+        return None;
+    }
+    if names::has_words(name, title) {
+        return cleaned(name).filter(|c| !c.is_empty() && c != name).map(|c| (c, Why::Odd));
+    }
+    let words: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let same = |w: &&str, a: &str| w.eq_ignore_ascii_case(a);
+    let mut parts: Vec<String> = Vec::new();
+    let lang = match language(code) {
+        "" => LANGUAGES.iter().map(|(n, _)| *n).find(|n| words.iter().any(|w| same(w, n))).unwrap_or(""),
+        l => l,
+    };
+    if !lang.is_empty() {
+        parts.push(lang.to_string());
+    }
+    // "DDP5.1", "AAC 2.0", "(7.1)".
+    let tokens = name.split(|c: char| !(c.is_alphanumeric() || c == '.'));
+    let channels = tokens.filter_map(|t| ["7.1", "5.1", "2.1", "2.0"].into_iter().find(|c| t.ends_with(c)));
+    for part in channels.chain(DETAILS.into_iter().filter(|d| words.iter().any(|w| same(w, d)))) {
+        if !parts.iter().any(|p| p == part) {
+            parts.push(part.to_string());
+        }
+    }
+    let new = match parts.is_empty() {
+        true => title.to_string(),
+        false => format!("{title} - {}", parts.join(" ")),
+    };
+    (new != name).then_some((new, Why::Track))
 }
 
 /// A value with odd characters cleaned and known mistakes in names corrected.
@@ -283,6 +349,25 @@ mod tests {
         // Two against two: one of them, for both.
         let even = [song("1.mp3", "X", ""), song("2.mp3", "Y", "")];
         assert_eq!(super::find(Mode::Music, even.iter(), even.iter(), &known).len(), 1);
+    }
+
+    #[test]
+    fn tracks_are_named_after_the_title() {
+        let t = |code, name| track_name("Don", code, name).map(|(n, w)| (n, w == Why::Track));
+        let new = |n: &str| Some((n.to_string(), true));
+        assert_eq!(t("tam", "Old.Movie.2019.1080p - YTS"), new("Don - Tamil"));
+        assert_eq!(t("", "Tamil DDP5.1 [TamilMV]"), new("Don - Tamil 5.1"));
+        assert_eq!(t("en-US", "Some Film (SDH)"), new("Don - English SDH"));
+        assert_eq!(t("eng", "Forced"), new("Don - English Forced"));
+        assert_eq!(t("und", "Track 2"), new("Don"));
+        assert_eq!(t("mal", "Commentary 2.0 - stereo"), new("Don - Malayalam 2.0 Commentary Stereo"));
+        // Right as it is, or nothing to go by.
+        for (code, name) in [("tam", "Don - Tamil"), ("eng", "DON (English)"), ("tam", "")] {
+            assert_eq!(t(code, name), None, "{name}");
+        }
+        assert_eq!(track_name("", "tam", "Anything"), None);
+        assert_eq!(track_name("Don", "tam", "Don - Tamil - www.TamilMV.xyz").map(|s| s.0).as_deref(), Some("Don - Tamil"));
+        assert_eq!((language("ta-IN"), language("FRE"), language("xx")), ("Tamil", "French", ""));
     }
 
     #[test]

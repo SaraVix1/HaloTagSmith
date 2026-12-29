@@ -475,6 +475,39 @@ fn track_names_follow_the_title() {
 }
 
 #[test]
+fn track_names_without_the_title_are_suggested() {
+    use tagsmith_core::video::{Track, TrackKind};
+    let mut r = Run::new();
+    r.select(&["a.wav"]);
+    r.app.editor.mode = Mode::Video;
+    let track = |id, kind, code: &str, name: &str| Track { id, kind, language: code.into(), codec: String::new(), name: name.into() };
+    let path = r.path("a.wav");
+    let e = r.app.editor.entries.iter_mut().find(|e| e.path == path).unwrap();
+    e.tags.title = Some("Don".into());
+    e.tracks = vec![
+        track(1, TrackKind::Audio, "tam", "Other.Film.2019 - YTS"),
+        track(2, TrackKind::Audio, "eng", "Don - English"),
+        track(3, TrackKind::Subtitle, "eng", "Other Film SDH"),
+        track(4, TrackKind::Video, "", "Other Film"),
+    ];
+    let shown = |r: &Run| r.app.suggestions().into_iter().map(|s| (s.track.unwrap().1, s.to)).collect::<Vec<_>>();
+    let owned = |l: &[(&str, &str)]| l.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+    assert_eq!(shown(&r), owned(&[("Audio 1", "Don - Tamil"), ("Subtitle 1", "Don - English SDH")]));
+    // A new title counts at once.
+    r.send(Message::Edit(Field::Title, "Don 2".into()));
+    assert_eq!(shown(&r), owned(&[("Audio 1", "Don 2 - Tamil"), ("Subtitle 1", "Don 2 - English SDH")]));
+    let first = r.app.suggestions()[0].clone();
+    r.send(Message::Accept(first));
+    assert_eq!(r.app.editor.track_edits.get(&1).map(String::as_str), Some("Don 2 - Tamil"));
+    // "It's right as it is" is remembered.
+    let other = r.app.suggestions()[0].clone();
+    r.send(Message::KeepTag(other));
+    assert!(r.app.suggestions().is_empty());
+    let names = r.app.editor.changes().unwrap()[0].tracks.clone();
+    assert_eq!(names, [(1, "Don 2 - Tamil".to_string()), (2, "Don 2 - English".to_string())]);
+}
+
+#[test]
 fn the_file_name_is_edited_with_the_tags() {
     let mut r = Run::new();
     r.select(&["a.wav"]);
@@ -654,9 +687,9 @@ fn suggestions_go_through_the_form() {
     }
     r.send(Message::FolderChanged);
     r.select(&["m1.wav", "m2.wav", "m3.wav"]);
-    let to = |r: &Run| r.app.suggestions().map(|s| s.to.clone()).collect::<Vec<_>>();
+    let to = |r: &Run| r.app.suggestions().into_iter().map(|s| s.to).collect::<Vec<_>>();
     assert_eq!(to(&r), ["One Two", "Song", "Deva"]);
-    let first = r.app.suggestions().next().unwrap().clone();
+    let first = r.app.suggestions()[0].clone();
     r.send(Message::KeepTag(first));
     r.send(Message::AcceptAll);
     assert!(to(&r).is_empty() && r.app.editor.dirty());
