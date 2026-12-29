@@ -1,33 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <!-- Halo Tagsmith: a tag holding lines of text (the tags), and a music note. -->
+  <!-- Halo Tagsmith: lines of tags (two-tone blue), and a music note whose head is a price tag. -->
   <defs>
-    <g id="note">
-      <circle cx="372" cy="398" r="62"/>
-      <path d="M402 398 V188 Q402 176 414 176 H470 Q482 176 482 188 V218 Q482 230 470 230 H438 V398 Z"/>
-    </g>
-    <!-- The tag's hole, and the note with room around it, are cut out of the tag. -->
-    <mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
-      <rect width="512" height="512" fill="#fff"/>
-      <circle cx="118" cy="226" r="24" fill="#000"/>
-      <use href="#note" fill="#000" stroke="#000" stroke-width="40" stroke-linejoin="round"/>
+    <clipPath id="r"><rect x="194" width="400" height="512"/></clipPath>
+    <g id="note"><path d="M360 330 V154 Q360 142 372 142 H436 Q448 142 448 154 V172 Q448 184 436 184 H392 V330 Z"/><path d="M258 362 L298 310 H392 V414 H298 Z" stroke-width="22" stroke-linejoin="round"/></g>
+    <mask id="hole" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <rect width="512" height="512" fill="#fff"/><circle cx="300" cy="362" r="14" fill="#000"/>
     </mask>
-    <clipPath id="right"><rect x="256" y="0" width="256" height="512"/></clipPath>
-    <clipPath id="noteRight"><rect x="402" y="0" width="110" height="512"/></clipPath>
-    <path id="tag" d="M52 226 L136 108 H382 Q410 108 410 136 V316 Q410 344 382 344 H136 Z"/>
   </defs>
-  <g transform="translate(-11 -21)">
-  <g mask="url(#cut)">
-    <use href="#tag" fill="#3BB4F2" stroke="#3BB4F2" stroke-width="28" stroke-linejoin="round"/>
-    <g clip-path="url(#right)">
-      <use href="#tag" fill="#3A97E0" stroke="#3A97E0" stroke-width="28" stroke-linejoin="round"/>
-    </g>
-    <g fill="#fff">
-      <rect x="180" y="164" width="170" height="28" rx="14"/>
-      <rect x="180" y="212" width="170" height="28" rx="14"/>
-      <rect x="180" y="260" width="104" height="28" rx="14"/>
-    </g>
+  <g transform="translate(-5 -28)">
+  <g fill="#3BB4F2"><rect x="74" y="142" width="240" height="40" rx="20"/><rect x="74" y="218" width="240" height="40" rx="20"/><rect x="74" y="294" width="150" height="40" rx="20"/></g>
+  <g fill="#3A97E0" clip-path="url(#r)"><rect x="74" y="142" width="240" height="40" rx="20"/><rect x="74" y="218" width="240" height="40" rx="20"/><rect x="74" y="294" width="150" height="40" rx="20"/></g>
+  <g mask="url(#hole)">
+    <use href="#note" fill="#F2577D" stroke="#F2577D"/>
   </g>
-  <use href="#note" fill="#F7779A"/>
-  <g clip-path="url(#noteRight)"><use href="#note" fill="#F2577D"/></g>
   </g>
 </svg>
