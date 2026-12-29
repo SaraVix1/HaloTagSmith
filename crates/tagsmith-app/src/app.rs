@@ -57,6 +57,14 @@ pub enum Message {
     Search(String),
     SortBy(Field),
     RowClicked(usize),
+    /// Where the right button was pressed, then on which file.
+    RightAt(iced::Point),
+    RowMenu(PathBuf),
+    CloseMenu,
+    /// Select the files with this value; Ctrl keeps the others.
+    SelectSame(Field, String),
+    /// Select this one file and play it.
+    PlayOnly(PathBuf),
     SelectAll,
     /// Ctrl with this key.
     Shortcut(char),
@@ -316,6 +324,9 @@ pub struct App {
     /// Known names for what is being typed.
     pub matches: Option<(Typing, Vec<String>)>,
     pub enlarged: bool,
+    /// The right-click menu: for which file, and where.
+    pub menu: Option<(PathBuf, iced::Point)>,
+    pointer: iced::Point,
     pub crop: Option<Cropping>,
     crops: u64,
     pub renaming: Option<Renaming>,
@@ -378,6 +389,8 @@ impl App {
             suggestions: Vec::new(),
             matches: None,
             enlarged: false,
+            menu: None,
+            pointer: iced::Point::ORIGIN,
             crop: None,
             crops: 0,
             renaming: None,
@@ -638,7 +651,25 @@ impl App {
                     _ => Task::none(),
                 };
             }
+            Message::RightAt(p) => {
+                self.pointer = p;
+                self.menu = None;
+            }
+            Message::RowMenu(path) => self.menu = Some((path, self.pointer)),
+            Message::CloseMenu => self.menu = None,
+            Message::SelectSame(f, value) => {
+                self.menu = None;
+                self.editor.select_same(f, &value, self.modifiers.command());
+                return self.refresh_form();
+            }
+            Message::PlayOnly(path) => {
+                self.menu = None;
+                self.editor.select_path(path.clone());
+                let shown = self.refresh_form();
+                return Task::batch([shown, self.update(Message::Listen(path))]);
+            }
             Message::SelectAll => {
+                self.menu = None;
                 self.editor.select_all();
                 return self.refresh_form();
             }
@@ -991,6 +1022,9 @@ impl App {
             Message::CloseRename => self.renaming = None,
             Message::Escape => {
                 if self.asking.take().is_some() || !std::mem::take(&mut self.failed).is_empty() {
+                    return Task::none();
+                }
+                if self.menu.take().is_some() {
                     return Task::none();
                 }
                 self.online = None;
@@ -1496,6 +1530,8 @@ fn moves_on(m: &Message) -> bool {
             | Message::Undo
             | Message::Search(_)
             | Message::RowClicked(_)
+            | Message::SelectSame(..)
+            | Message::PlayOnly(_)
             | Message::SelectAll
             | Message::CloseWindow
     )

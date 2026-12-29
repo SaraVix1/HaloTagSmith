@@ -8,6 +8,7 @@ mod crop;
 mod form;
 mod icons;
 mod player;
+mod pointer;
 mod settings;
 #[cfg(test)]
 mod tests;

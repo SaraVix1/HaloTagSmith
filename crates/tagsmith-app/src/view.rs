@@ -58,8 +58,10 @@ pub fn view(app: &App) -> El<'_> {
         layers = layers.push(enlarged(c));
     } else if app.folders_open {
         layers = layers.push(folders_dialog(app));
+    } else if let Some((path, at)) = &app.menu {
+        layers = layers.push(row_menu(app, path, *at));
     }
-    layers.into()
+    crate::pointer::right_press(layers, Message::RightAt).into()
 }
 
 // ── Small pieces ──────────────────────────────────────────────────────────────
@@ -584,12 +586,62 @@ fn file_row<'a>(app: &App, e: &'a Entry, i: usize, px: &[f32]) -> El<'a> {
         let inner = container(cell).clip(true).width(Length::Fill);
         r = r.push(container(inner).padding(Padding::ZERO.right(GRIP)).width(*w));
     }
-    button(r)
+    let menu_on = app.menu.as_ref().is_some_and(|(p, _)| *p == e.path);
+    let b = button(r)
         .padding([0.0, CELL_PAD])
         .height(ROW_H - 2.0)
-        .style(theme::btn_file(app.editor.selected.contains(&e.path), i % 2 == 1))
-        .on_press(Message::RowClicked(i))
-        .into()
+        .style(theme::btn_file(menu_on || app.editor.selected.contains(&e.path), i % 2 == 1))
+        .on_press(Message::RowClicked(i));
+    mouse_area(b).on_right_press(Message::RowMenu(e.path.clone())).into()
+}
+
+/// The right-click menu of a file: play it, or select the files that share
+/// one of its tags with it.
+fn row_menu<'a>(app: &'a App, path: &'a std::path::Path, at: iced::Point) -> El<'a> {
+    const W: f32 = 300.0;
+    responsive(move |size| {
+        let (list, tall) = menu_list(app, path);
+        let tall = tall.min(size.height - 16.0);
+        let (x, y) = (at.x.min(size.width - W - 8.0).max(8.0), at.y.min(size.height - tall - 8.0).max(8.0));
+        let menu = container(list).padding(4).width(W).height(tall).style(theme::dialog);
+        let backdrop = mouse_area(space().width(Length::Fill).height(Length::Fill)).on_press(Message::CloseMenu).on_right_press(Message::CloseMenu);
+        stack![backdrop, container(opaque(menu)).padding(Padding { top: y, left: x, right: 0.0, bottom: 0.0 })].into()
+    })
+    .into()
+}
+
+/// The menu's items, and how tall they are.
+fn menu_list<'a>(app: &'a App, path: &'a std::path::Path) -> (El<'a>, f32) {
+    const ITEM: f32 = 28.0;
+    let k = theme::t();
+    let mode = app.editor.mode;
+    let item = |label: &str, value: String, msg: Message| -> El<'a> {
+        let r = row![
+            container(line(label.to_string(), 13.0).color(k.muted_fg)).width(104).clip(true),
+            container(line(value, 13.0)).width(Length::Fill).clip(true),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        button(r).padding([0, 9]).height(ITEM).width(Length::Fill).style(theme::btn_row(false)).on_press(msg).into()
+    };
+    let mut col = Column::new().spacing(1);
+    let mut rows = 2.0;
+    if mode != Mode::Video && crate::player::can_play(path) {
+        let play = row![icon(Icon::Play, 13.0), line("Play", 13.0)].spacing(8).align_y(Alignment::Center);
+        col = col.push(button(play).padding([0, 9]).height(ITEM).width(Length::Fill).style(theme::btn_row(false)).on_press(Message::PlayOnly(path.to_path_buf())));
+        rows += 1.0;
+    }
+    let values = app.editor.values_of(path);
+    if !values.is_empty() {
+        col = col.push(container(muted("Select all with the same")).padding(Padding::new(9.0).top(8.0).bottom(4.0)));
+    }
+    for (f, v) in values {
+        col = col.push(item(mode.label(f), v.clone(), Message::SelectSame(f, v)));
+        rows += 1.0;
+    }
+    col = col.push(container(muted("Ctrl+click an item to add to the selection.")).padding(Padding::new(9.0).top(6.0).bottom(2.0)));
+    col = col.push(item("Select all", count(app.editor.shown.len()), Message::SelectAll));
+    (scrollable(col).direction(vscroll()).into(), rows * (ITEM + 1.0) + 40.0)
 }
 
 // ── Right: the form ───────────────────────────────────────────────────────────
@@ -703,7 +755,8 @@ fn form_pane(app: &App) -> El<'_> {
 fn listen(app: &App, n: usize) -> Option<El<'_>> {
     let now = app.player.now();
     let first = app.editor.targets().next()?;
-    if app.editor.mode == Mode::Video || (n > 1 && now.path.is_none()) {
+    // (With several, it plays the first unless one of the list below plays.)
+    if app.editor.mode == Mode::Video {
         return None;
     }
     let path = now.path.clone().unwrap_or_else(|| first.path.clone());

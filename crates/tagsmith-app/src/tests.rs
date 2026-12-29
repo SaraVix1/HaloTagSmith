@@ -508,6 +508,36 @@ fn track_names_without_the_title_are_suggested() {
 }
 
 #[test]
+fn the_right_click_menu_selects_what_is_shared() {
+    let mut r = Run::new();
+    let (a, b, c) = (r.path("a.wav"), r.path("b.wav"), r.path("c.wav"));
+    r.send(Message::RightAt(iced::Point::new(100.0, 200.0)));
+    r.send(Message::RowMenu(b.clone()));
+    assert_eq!(r.app.menu, Some((b.clone(), iced::Point::new(100.0, 200.0))));
+    let values = r.app.editor.values_of(&b);
+    for v in [(Field::Composers, "Raja"), (Field::Composers, "Deva"), (Field::Album, "Hits"), (Field::Title, "Two")] {
+        assert!(values.contains(&(v.0, v.1.to_string())), "{v:?} in {values:?}");
+    }
+    let selected = |r: &Run| r.app.editor.selected.iter().cloned().collect::<Vec<_>>();
+    r.send(Message::SelectSame(Field::Composers, "Raja".into()));
+    assert_eq!((selected(&r), r.app.menu.is_none()), (vec![a.clone(), b.clone()], true));
+    // Ctrl adds to what is selected.
+    r.send(Message::Modifiers(Modifiers::COMMAND));
+    r.send(Message::SelectSame(Field::Composers, "Ilaiyaraaja".into()));
+    assert_eq!(selected(&r), [a.clone(), b.clone(), c.clone()]);
+    r.send(Message::Modifiers(Modifiers::default()));
+    r.send(Message::SelectSame(Field::Title, "one".into()));
+    assert_eq!(selected(&r), std::slice::from_ref(&a));
+    // Escape, or a click beside it, closes it.
+    r.send(Message::RowMenu(c.clone()));
+    r.send(Message::Escape);
+    assert!(r.app.menu.is_none() && selected(&r) == [a.clone()]);
+    r.send(Message::RowMenu(c.clone()));
+    r.send(Message::PlayOnly(c.clone()));
+    assert_eq!((selected(&r), r.app.player.now().path), (vec![c.clone()], Some(c)));
+}
+
+#[test]
 fn the_file_name_is_edited_with_the_tags() {
     let mut r = Run::new();
     r.select(&["a.wav"]);

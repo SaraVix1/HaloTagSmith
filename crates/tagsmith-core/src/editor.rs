@@ -276,6 +276,49 @@ impl Editor {
         self.refresh_form();
     }
 
+    /// What `path` has that other files may share: each name of a list on its
+    /// own, the most useful fields first.
+    pub fn values_of(&self, path: &std::path::Path) -> Vec<(Field, String)> {
+        let Some(e) = self.entries.iter().find(|e| e.path == path) else { return Vec::new() };
+        let skip = [Field::Cover, Field::Description];
+        let mut out = Vec::new();
+        // Album, artist, album artist, composer, then the rest.
+        let first = [Field::Album, Field::Artists, Field::AlbumArtists, Field::Composers];
+        let all = self.mode.filters();
+        let rest = all.iter().copied().filter(|f| !first.contains(f));
+        for f in first.into_iter().filter(|f| all.contains(f)).chain(rest).filter(|f| !skip.contains(f)) {
+            match e.tags.get(f) {
+                Value::List(_) => out.extend(names::of(&e.tags, f).into_iter().map(|n| (f, n))),
+                v => out.extend(Some(names::to_text(&v)).filter(|t| !t.trim().is_empty()).map(|t| (f, t))),
+            }
+        }
+        out
+    }
+
+    /// Select the shown files with `value` in `f`; `add` keeps the ones
+    /// selected already.
+    pub fn select_same(&mut self, f: Field, value: &str, add: bool) {
+        let key = names::key(value);
+        let has = |e: &Entry| match e.tags.get(f) {
+            Value::List(_) => names::of(&e.tags, f).iter().any(|n| names::key(n) == key),
+            v => names::key(&names::to_text(&v)) == key,
+        };
+        let same: Vec<PathBuf> = self.shown.iter().map(|i| &self.entries[*i]).filter(|e| has(e)).map(|e| e.path.clone()).collect();
+        if !add {
+            self.selected.clear();
+        }
+        self.anchor = same.first().cloned();
+        self.selected.extend(same);
+        self.refresh_form();
+    }
+
+    /// Only `path`.
+    pub fn select_path(&mut self, path: PathBuf) {
+        self.selected = BTreeSet::from([path.clone()]);
+        self.anchor = Some(path);
+        self.refresh_form();
+    }
+
     pub fn select_all(&mut self) {
         self.selected = self.shown.iter().map(|i| self.entries[*i].path.clone()).collect();
         self.refresh_form();
