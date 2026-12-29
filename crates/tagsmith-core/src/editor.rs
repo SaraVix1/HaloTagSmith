@@ -287,29 +287,26 @@ impl Editor {
         let all = self.mode.filters();
         let rest = all.iter().copied().filter(|f| !first.contains(f));
         for f in first.into_iter().filter(|f| all.contains(f)).chain(rest).filter(|f| !skip.contains(f)) {
-            match e.tags.get(f) {
-                Value::List(_) => out.extend(names::of(&e.tags, f).into_iter().map(|n| (f, n))),
-                v => out.extend(Some(names::to_text(&v)).filter(|t| !t.trim().is_empty()).map(|t| (f, t))),
-            }
+            out.extend(names::of(&e.tags, f).into_iter().filter(|n| !n.trim().is_empty()).map(|n| (f, n)));
         }
         out
     }
 
-    /// Select the shown files with `value` in `f`; `add` keeps the ones
-    /// selected already.
-    pub fn select_same(&mut self, f: Field, value: &str, add: bool) {
-        let key = names::key(value);
-        let has = |e: &Entry| match e.tags.get(f) {
-            Value::List(_) => names::of(&e.tags, f).iter().any(|n| names::key(n) == key),
-            v => names::key(&names::to_text(&v)) == key,
-        };
-        let same: Vec<PathBuf> = self.shown.iter().map(|i| &self.entries[*i]).filter(|e| has(e)).map(|e| e.path.clone()).collect();
-        if !add {
-            self.selected.clear();
+    /// Show the files with `value` in `f`, as if ticked in the filter list:
+    /// filter by `f`, with `value` ticked. `add` keeps what is ticked there
+    /// already; else the other filters and the search go. (Followed by
+    /// `refresh` and `select_all`.)
+    pub fn show_same(&mut self, f: Field, value: &str, add: bool) {
+        match add {
+            true => self.filters.retain(|of, _| of.0 == f),
+            false => {
+                self.filters.clear();
+                self.query.clear();
+            }
         }
-        self.anchor = same.first().cloned();
-        self.selected.extend(same);
-        self.refresh_form();
+        self.filter_by(f);
+        self.filters.entry(FieldOrder(f)).or_default().insert(value.to_string());
+        self.name_anchor = Some(value.to_string());
     }
 
     /// Only `path`.

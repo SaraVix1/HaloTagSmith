@@ -61,7 +61,7 @@ pub enum Message {
     RightAt(iced::Point),
     RowMenu(PathBuf),
     CloseMenu,
-    /// Select the files with this value; Ctrl keeps the others.
+    /// Filter by this value and select its files; Ctrl adds to the ticked.
     SelectSame(Field, String),
     /// Select this one file and play it.
     PlayOnly(PathBuf),
@@ -659,7 +659,10 @@ impl App {
             Message::CloseMenu => self.menu = None,
             Message::SelectSame(f, value) => {
                 self.menu = None;
-                self.editor.select_same(f, &value, self.modifiers.command());
+                self.editor.show_same(f, &value, self.modifiers.command());
+                self.names_offset = 0.0;
+                let _ = self.refresh();
+                self.editor.select_all();
                 return self.refresh_form();
             }
             Message::PlayOnly(path) => {

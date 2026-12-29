@@ -519,15 +519,21 @@ fn the_right_click_menu_selects_what_is_shared() {
         assert!(values.contains(&(v.0, v.1.to_string())), "{v:?} in {values:?}");
     }
     let selected = |r: &Run| r.app.editor.selected.iter().cloned().collect::<Vec<_>>();
+    let ticked = |r: &Run| r.app.editor.chosen().cloned().unwrap_or_default().into_iter().collect::<Vec<_>>();
+    // As if picked in the filter list: shown, ticked and selected.
+    r.send(Message::Search("Three".into()));
     r.send(Message::SelectSame(Field::Composers, "Raja".into()));
-    assert_eq!((selected(&r), r.app.menu.is_none()), (vec![a.clone(), b.clone()], true));
-    // Ctrl adds to what is selected.
+    assert_eq!((r.app.editor.filter_field, ticked(&r), r.app.editor.query.as_str()), (Field::Composers, vec!["Raja".to_string()], ""));
+    assert_eq!((r.app.editor.shown.len(), selected(&r), r.app.menu.is_none()), (2, vec![a.clone(), b.clone()], true));
+    // Ctrl adds to what is ticked.
     r.send(Message::Modifiers(Modifiers::COMMAND));
     r.send(Message::SelectSame(Field::Composers, "Ilaiyaraaja".into()));
     assert_eq!(selected(&r), [a.clone(), b.clone(), c.clone()]);
+    assert_eq!(ticked(&r).len(), 2);
     r.send(Message::Modifiers(Modifiers::default()));
-    r.send(Message::SelectSame(Field::Title, "one".into()));
-    assert_eq!(selected(&r), std::slice::from_ref(&a));
+    r.send(Message::SelectSame(Field::Title, "One".into()));
+    assert_eq!((r.app.editor.filter_field, selected(&r)), (Field::Title, vec![a.clone()]));
+    assert_eq!(r.app.editor.filters.len(), 1, "the composers went");
     // Escape, or a click beside it, closes it.
     r.send(Message::RowMenu(c.clone()));
     r.send(Message::Escape);

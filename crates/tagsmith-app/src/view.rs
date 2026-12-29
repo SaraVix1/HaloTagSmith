@@ -633,13 +633,13 @@ fn menu_list<'a>(app: &'a App, path: &'a std::path::Path) -> (El<'a>, f32) {
     }
     let values = app.editor.values_of(path);
     if !values.is_empty() {
-        col = col.push(container(muted("Select all with the same")).padding(Padding::new(9.0).top(8.0).bottom(4.0)));
+        col = col.push(container(muted("Show and select all with the same")).padding(Padding::new(9.0).top(8.0).bottom(4.0)));
     }
     for (f, v) in values {
         col = col.push(item(mode.label(f), v.clone(), Message::SelectSame(f, v)));
         rows += 1.0;
     }
-    col = col.push(container(muted("Ctrl+click an item to add to the selection.")).padding(Padding::new(9.0).top(6.0).bottom(2.0)));
+    col = col.push(container(muted("Ctrl+click adds to what is shown.")).padding(Padding::new(9.0).top(6.0).bottom(2.0)));
     col = col.push(item("Select all", count(app.editor.shown.len()), Message::SelectAll));
     (scrollable(col).direction(vscroll()).into(), rows * (ITEM + 1.0) + 40.0)
 }
