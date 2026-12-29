@@ -76,6 +76,7 @@ auto-req = "disabled"
 assets = [
     { source = "target/release/halo-tagsmith", dest = "/usr/bin/halo-tagsmith", mode = "755" },
     { source = "assets/icons/256x256.png", dest = "/usr/share/icons/hicolor/256x256/apps/halo-tagsmith.png", mode = "644" },
+    { source = "assets/icons/icon.svg", dest = "/usr/share/icons/hicolor/scalable/apps/halo-tagsmith.svg", mode = "644" },
 ]
 
 # Opened at runtime (dlopen), so rpm's auto-req couldn't find them anyway.

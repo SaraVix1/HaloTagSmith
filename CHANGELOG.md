@@ -9,6 +9,7 @@ Add a line under the top heading (the version `dev` carries) with every change a
 - MP3s that couldn't be saved ("No format could be determined"): what was left of an older tag between the tag and the sound becomes empty room in the tag. The sound isn't moved or touched. MP3s with two tags, or a lot of empty room after the tag, save too.
 - Songs that showed about 20 minutes in the player now show their real length: it comes from the file's own frame count, not the decoder's guess.
 - Files that other programs left with junk in front (MP3, AAC, FLAC, Ogg, Opus, WAV, AIFF) or after the end (M4A, M4B) can be saved: the junk is cut off, the sound stays the same. When a file can't be read at all because of it, **Repair** does this.
+- A new app icon, drawn as SVG: a tag holding lines of text, with a music note, in Halo's colours.
 - Names are saved with "; " between them, the separator most players (Android ones too) split on. Type them with a comma, `|`, `&`, `:` or `;`: Saving writes "; ". The other name fields of a file you save are tidied the same way.
 - Clearer messages for files that can't be read or saved: an empty file, a damaged or cut-short file, or a file named as the wrong kind ("This is really an M4A file, named .mp3. Rename it to .m4a").
 - Tagsmith is now a working tag editor: open a folder and edit the tags of its music and audiobooks. Every change is written into the files.
