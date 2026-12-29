@@ -7,7 +7,8 @@
 //!
 //! - [`editor`]: the open folder on screen: filters, selection, typed edits,
 //!   what Save writes, undo. Start here.
-//! - [`folder`], [`edit`], [`rename`], [`watch`]: the files on disk.
+//! - [`folder`], [`edit`], [`rename`], `watch`: the user's files.
+//! - [`storage`]: how those are reached, where a path isn't enough (Android).
 //! - [`video`]: tags of video files.
 //! - [`online`]: covers and posters; [`crop`]: the part of one to keep.
 //! - [`known`]: the names seen so far, for typing; [`suggest`]: tags that look
@@ -17,11 +18,14 @@
 //! The files are the only store: every change is written into their tags and
 //! read back from them. (Only the names memory is kept apart, by the app.)
 
+pub mod columns;
 pub mod crop;
 mod dates;
 pub mod edit;
 pub mod editor;
+pub mod episode;
 pub mod folder;
+mod glance;
 pub mod known;
 pub mod mode;
 pub mod mend;
@@ -29,9 +33,11 @@ pub mod names;
 pub mod online;
 pub mod rename;
 pub mod settings;
+pub mod storage;
 pub mod suggest;
 mod trouble;
 pub mod video;
+#[cfg(feature = "desktop")]
 pub mod watch;
 
 pub use halo_tags::{Field, Kind, Tags, Value};

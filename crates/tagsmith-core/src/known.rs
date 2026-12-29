@@ -86,7 +86,7 @@ impl Known {
         const SHOWN: usize = 6;
         let (before, typed) = last_name(f, typed);
         // Not one typed already.
-        let earlier: Vec<String> = before.split(names::splits).map(names::key).collect();
+        let earlier: Vec<String> = names::split(&[before.to_string()]).iter().map(|n| names::key(n)).collect();
         let want = names::key(typed);
         if want.is_empty() {
             return Vec::new();
@@ -183,17 +183,19 @@ impl Known {
 /// ",", ";", "&" or other separator, in fields of several names.
 fn last_name(f: Field, text: &str) -> (&str, &str) {
     let several = f.kind() == Kind::List || PEOPLE.contains(&f);
-    match text.rfind(names::splits).filter(|_| several) {
-        Some(i) => (&text[..=i], text[i + 1..].trim()),
-        None => ("", text.trim()),
-    }
+    let (before, name) = if several { names::last_part(text) } else { ("", text) };
+    (before, name.trim())
 }
 
 /// What is typed with its last name completed to `name`.
 pub fn complete(f: Field, text: &str, name: &str) -> String {
     match last_name(f, text).0 {
         "" => name.to_string(),
-        before => format!("{before} {name}"),
+        // A space after the separator only where one was typed.
+        before => {
+            let gap = if text[before.len()..].starts_with(char::is_whitespace) { " " } else { "" };
+            format!("{before}{gap}{name}")
+        }
     }
 }
 
@@ -219,6 +221,7 @@ mod tests {
         assert_eq!(m(&k, Field::Artists, "raj"), ["Rajesh"]);
         assert_eq!(m(&k, Field::Composers, "Raj; AR"), ["A. R. Rahman"]);
         assert_eq!(complete(Field::Composers, "Raj; AR", "A. R. Rahman"), "Raj; A. R. Rahman");
+        assert_eq!(complete(Field::Composers, "Raj;AR", "A. R. Rahman"), "Raj;A. R. Rahman");
         assert_eq!(complete(Field::Album, "Ro; j", "Roja"), "Roja");
         // After any separator, for the second, third… name.
         assert_eq!(m(&k, Field::Composers, "Harris Jayaraj, ar"), ["A. R. Rahman"]);

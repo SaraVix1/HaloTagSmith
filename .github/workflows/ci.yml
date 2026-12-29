@@ -150,6 +150,20 @@ jobs:
       - name: cargo test
         run: cargo test --workspace --locked
 
+  # The Android app as it is released, but not signed.
+  android:
+    name: Android (APKs — build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: ./.github/actions/android-setup
+
+      - name: Build the APKs
+        run: sh scripts/android-apks.sh dist arm64-v8a armeabi-v7a
+
   rust-windows:
     name: Rust (Windows — check)
     runs-on: windows-latest

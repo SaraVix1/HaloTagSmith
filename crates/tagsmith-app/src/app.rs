@@ -8,12 +8,14 @@ use std::time::Duration;
 use iced::keyboard::{self, Modifiers};
 use iced::widget::{image, text_editor};
 use iced::{mouse, window, Subscription, Task};
+use tagsmith_core::columns;
 use tagsmith_core::crop::{Area, Crop, Shape};
 use tagsmith_core::edit::{self, check_all, Change, NewCover, Outcome, Preview, Saving};
 use tagsmith_core::editor::{count, CoverEdit, Editor, Written};
 use tagsmith_core::folder::{self, Entry, FieldOrder, Progress};
 use tagsmith_core::known::{self, Known, State};
 use tagsmith_core::mode::{Mode, Shared};
+use tagsmith_core::episode::Fill;
 use tagsmith_core::online::{self, Answer, Ask, Choice, Found, Language, Spelling};
 use tagsmith_core::rename::Renaming;
 use tagsmith_core::settings::Settings;
@@ -21,7 +23,6 @@ use tagsmith_core::suggest::Suggestion;
 use tagsmith_core::video::{self, SaveMode};
 use tagsmith_core::{watch, Field};
 
-use crate::form::columns;
 use crate::player::{self, Player};
 use crate::settings::{self, covers_dir, journals_dir};
 use crate::theme;
@@ -56,6 +57,7 @@ pub enum Message {
 
     Search(String),
     SortBy(Field),
+    SortByName,
     RowClicked(usize),
     /// Where the right button was pressed, then on which file.
     RightAt(iced::Point),
@@ -88,6 +90,9 @@ pub enum Message {
     RevertField(Field),
     EditRow(PathBuf, Field, String),
     NumberRows,
+    /// Show what the names of files and folders say; `None` closes it.
+    Episodes(Option<Fill>),
+    UseEpisodes,
     Description(text_editor::Action),
     ToggleMore,
     PickCover,
@@ -122,6 +127,9 @@ pub enum Message {
     /// The TMDB key as typed; saved (and used) by `SaveKey`, empty = none.
     OnlineKey(String),
     SaveKey(String),
+    OnlineImdb(u64, usize, String),
+    KeepImdb(String),
+    CopyText(String),
     CloseOnline,
     RemoveCover,
     RevertCover,
@@ -307,8 +315,11 @@ pub struct Cropping {
 /// A change on the Settings page.
 #[derive(Debug, Clone)]
 pub enum Opt {
-    /// This character separates names, or doesn't.
-    SplitAt(char, bool),
+    ImdbInName(bool),
+    /// This separates names, or doesn't.
+    Split(String, bool),
+    /// The field for one's own separator.
+    SplitTyped(String),
     /// Written between names.
     Separator(String),
     TidyNames(bool),
@@ -336,6 +347,9 @@ pub struct App {
     pub settings_open: bool,
     /// What is typed in Settings' TMDB key field.
     pub key_typed: String,
+    pub split_typed: String,
+    /// Why what was typed can't be a separator.
+    pub split_problem: Option<String>,
     pub editor: Editor,
     pub modifiers: Modifiers,
 
@@ -365,6 +379,8 @@ pub struct App {
     pub renaming: Option<Renaming>,
     pub rename_offset: f32,
     pub online: Option<Online>,
+    /// Asking whether to fill in what the names say.
+    pub episodes: Option<Fill>,
     pub player: Player,
     /// Where the position bar is being dragged to.
     pub listen_to: Option<f32>,
@@ -426,6 +442,8 @@ impl App {
             folders_open: false,
             settings_open: false,
             key_typed: String::new(),
+            split_typed: String::new(),
+            split_problem: None,
             editor: Editor::default(),
             modifiers: Modifiers::default(),
             names_offset: 0.0,
@@ -449,6 +467,7 @@ impl App {
             renaming: None,
             rename_offset: 0.0,
             online: None,
+            episodes: None,
             player,
             listen_to: None,
             listen_again: None,
@@ -499,14 +518,7 @@ impl App {
 
     /// Relative widths of the file list's columns.
     pub fn widths(&self) -> Vec<f32> {
-        let columns = columns(self.editor.mode);
-        let saved = match self.editor.mode {
-            Mode::Music => &self.settings.music_columns,
-            Mode::Books => &self.settings.book_columns,
-            Mode::Video => &self.settings.video_columns,
-        };
-        let usable = saved.len() == columns.len() && saved.iter().all(|w| w.is_finite() && *w > 0.0);
-        if usable { saved.clone() } else { columns.iter().map(|(_, w)| *w).collect() }
+        columns::widths(&self.settings, self.editor.mode)
     }
 
     fn set_widths(&mut self, widths: Vec<f32>) {
@@ -684,6 +696,7 @@ impl App {
                 return self.refresh();
             }
             Message::SortBy(f) => self.editor.sort_by(f),
+            Message::SortByName => self.editor.sort_by_name(),
             Message::RowClicked(i) => {
                 self.editor.select(i, self.modifiers.command(), self.modifiers.shift());
                 return self.refresh_form();
@@ -694,6 +707,7 @@ impl App {
                     || !self.failed.is_empty()
                     || self.renaming.is_some()
                     || self.online.is_some()
+                    || self.episodes.is_some()
                     || self.crop.is_some()
                     || self.enlarged
                     || self.names.open
@@ -805,6 +819,12 @@ impl App {
             }
             Message::EditRow(path, f, text) => self.editor.edit_row(path, f, text),
             Message::NumberRows => self.editor.number_rows(),
+            Message::Episodes(titles) => self.episodes = titles,
+            Message::UseEpisodes => {
+                if let Some(t) = self.episodes.take() {
+                    self.editor.use_episodes(t);
+                }
+            }
             Message::ToggleMore => self.more = !self.more,
             Message::PickCover => {
                 let covers = self.covers.clone();
@@ -914,6 +934,11 @@ impl App {
                     let more = blocking(move || online::more_pictures(&f));
                     load = Task::batch([load, Task::perform(more, move |r| Message::OnlineOthers(n, c, r.unwrap_or_default()))]);
                 }
+                if choice.imdb.is_empty() && !choice.imdb_at.is_empty() {
+                    let (at, key) = (choice.imdb_at.clone(), self.settings.tmdb_key.clone());
+                    let ask = Task::perform(blocking(move || online::imdb_of(&at, &key)), move |r| Message::OnlineImdb(n, c, r.ok().flatten().unwrap_or_default()));
+                    load = Task::batch([load, ask]);
+                }
                 (o.thumbs, o.chosen, o.error) = (vec![None; choice.pictures.len()], Some(c), None);
                 return load;
             }
@@ -978,6 +1003,14 @@ impl App {
                 }
                 return self.search_online(false);
             }
+            Message::OnlineImdb(n, c, id) => {
+                let o = self.online.as_mut().filter(|o| o.search == n);
+                if let Some(choice) = o.and_then(|o| o.found.as_mut()?.get_mut(c)) {
+                    choice.imdb = id;
+                }
+            }
+            Message::KeepImdb(id) => self.editor.keep_imdb(&id, self.settings.imdb_in_name),
+            Message::CopyText(s) => return iced::clipboard::write(s),
             Message::CloseOnline => self.online = None,
             Message::RemoveCover => self.editor.cover_edit = Some(CoverEdit::Remove),
             Message::RevertCover => self.editor.cover_edit = None,
@@ -1105,6 +1138,7 @@ impl App {
                     return Task::none();
                 }
                 self.online = None;
+                self.episodes = None;
                 self.crop = None;
                 self.enlarged = false;
                 self.renaming = None;
@@ -1284,17 +1318,23 @@ impl App {
             Message::Setting(o) => {
                 let s = &mut self.settings;
                 match o {
-                    Opt::SplitAt(c, on) => {
-                        s.split_at.retain(|x| x != c);
-                        if on {
-                            s.split_at.push(c);
+                    Opt::Split(text, on) => match s.set_split(&text, on) {
+                        Ok(()) => (self.split_typed, self.split_problem) = (String::new(), None),
+                        Err(why) => {
+                            self.split_problem = Some(why);
+                            return Task::none();
                         }
+                    },
+                    Opt::SplitTyped(text) => {
+                        (self.split_typed, self.split_problem) = (text, None);
+                        return Task::none();
                     }
                     Opt::Separator(sep) => s.name_separator = sep,
                     Opt::TidyNames(on) => s.tidy_names = on,
                     Opt::NameHints(on) => s.name_hints = on,
                     Opt::Suggestions(on) => s.show_suggestions = on,
                     Opt::Mend(on) => s.mend = on,
+                    Opt::ImdbInName(on) => s.imdb_in_name = on,
                     Opt::KeyTyped(k) => {
                         self.key_typed = k;
                         return Task::none();

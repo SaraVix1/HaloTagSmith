@@ -7,10 +7,12 @@ use iced::widget::{
     scrollable, space, stack, text, text_editor, text_input, tooltip, Column, Row, slider,
 };
 use iced::{Alignment, ContentFit, Element, Length, Padding};
+use tagsmith_core::columns::{columns, Column as Col};
 use tagsmith_core::crop::Shape;
 use tagsmith_core::editor::{count, CoverEdit, MAX_ROWS};
 use tagsmith_core::folder::{Entry, FieldOrder};
 use tagsmith_core::known::{self, State, PEOPLE};
+use tagsmith_core::episode::{Fill, Titles};
 use tagsmith_core::mode::{Mode, Shared};
 use tagsmith_core::online::{self, Choice};
 use tagsmith_core::rename::Renaming;
@@ -19,7 +21,7 @@ use tagsmith_core::{names, Field, Kind};
 
 use crate::app::{folder_name, App, Cropping, Message, Online, Opt, Typing};
 use crate::crop;
-use crate::form::{columns, filters, FieldChoice};
+use crate::form::{filters, FieldChoice};
 use crate::icons::{icon, Icon};
 use crate::theme::{self, BODY, SMALL, TITLE};
 
@@ -53,6 +55,8 @@ pub fn view(app: &App) -> El<'_> {
         layers = layers.push(rename_dialog(app, r));
     } else if let Some(o) = &app.online {
         layers = layers.push(online_dialog(app, o));
+    } else if let Some(t) = app.episodes {
+        layers = layers.push(episodes_dialog(app, t));
     } else if let Some(c) = &app.crop {
         layers = layers.push(crop_dialog(app, c));
     } else if let Some(c) = app.shown_cover().filter(|_| app.enlarged) {
@@ -190,7 +194,13 @@ fn status_bar(app: &App) -> El<'_> {
         let (b, of) = (j.progress.bytes.load(Ordering::Relaxed), j.progress.bytes_total.load(Ordering::Relaxed));
         let part = if of > 0 { (b as f32 / of as f32).min(1.0) } else { 0.0 };
         let now = if of > 0 { format!(" — {:.0}% of the current video", part * 100.0) } else { String::new() };
-        bar = bar.push(muted(format!("{} {done} of {total}{now}", j.label)));
+        let found = j.progress.found.load(Ordering::Relaxed);
+        let at = match total {
+            0 if found > 0 => format!("{}: {found} files found", j.label),
+            0 => format!("{}…", j.label),
+            _ => format!("{} {done} of {total} files · {}%{now}", j.label, done * 100 / total),
+        };
+        bar = bar.push(muted(at));
         bar = bar.push(container(progress_bar(0.0..=(total.max(1) as f32), done as f32 + part).girth(4)).width(160));
     } else if let Some((note, bad)) = &app.note {
         if *bad {
@@ -296,23 +306,13 @@ fn folder_list(app: &App, m: Mode) -> El<'_> {
 
 /// What can go between names when they are saved.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Separator(&'static str, &'static str);
+struct Separator(String, String);
 
 impl std::fmt::Display for Separator {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.1)
+        f.write_str(&self.1)
     }
 }
-
-const SEPARATORS: [Separator; 4] = [
-    Separator("; ", "A; B  (semicolon and space)"),
-    Separator(";", "A;B  (semicolon)"),
-    Separator(" / ", "A / B  (slash)"),
-    Separator(", ", "A, B  (comma)"),
-];
-
-/// Characters that can separate names, and what they are called.
-const SPLITS: [(char, &str); 6] = [(';', "Semicolon"), (',', "Comma"), ('|', "Bar"), ('&', "Ampersand"), (':', "Colon"), ('/', "Slash")];
 
 /// A title and what the section is about.
 fn section<'a>(title: &'a str, about: &'a str) -> El<'a> {
@@ -369,25 +369,45 @@ fn settings_page(app: &App) -> El<'_> {
     ));
 
     col = col.push(section("Names", "Artists, album artists, composers, genres and other fields that hold several names."));
-    let mut splits = Row::new().spacing(14).align_y(Alignment::Center);
-    for (c, label) in SPLITS {
-        let on = c == ';' || s.split_at.contains(c);
-        let mut b = checkbox(on).label(format!("{label}  {c}")).size(16).text_size(SMALL);
-        if c != ';' {
-            b = b.on_toggle(move |v| Message::Setting(Opt::SplitAt(c, v)));
+    let (own, usual): (Vec<_>, Vec<_>) = s.splits().into_iter().partition(|x| x.own);
+    let usual = usual.into_iter().map(|x| {
+        let b = checkbox(x.on).label(format!("{}  {}", x.label, x.text)).size(16).text_size(SMALL);
+        match x.text.as_str() {
+            ";" => b.into(),
+            _ => b.on_toggle(move |v| Message::Setting(Opt::Split(x.text.clone(), v))).into(),
         }
-        splits = splits.push(b);
+    });
+    let own = own.into_iter().map(|x| {
+        let off = Message::Setting(Opt::Split(x.text.clone(), false));
+        label_button(Some(Icon::X), x.text).style(theme::btn_outline).on_press(off).into()
+    });
+    let add = (!app.split_typed.trim().is_empty()).then(|| Message::Setting(Opt::Split(app.split_typed.clone(), true)));
+    let add = row![
+        input("Your own, such as feat.", &app.split_typed, false)
+            .on_input(|t| Message::Setting(Opt::SplitTyped(t)))
+            .on_submit_maybe(add.clone())
+            .width(190),
+        label_button(None, "Add").style(theme::btn_outline).on_press_maybe(add),
+    ]
+    .extend(own)
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .wrap();
+    let mut splits = column![Row::with_children(usual).spacing(14).align_y(Alignment::Center).wrap(), add].spacing(8).width(400);
+    if let Some(why) = &app.split_problem {
+        splits = splits.push(text(why).size(SMALL).color(theme::t().destructive));
     }
     col = col.push(setting(
         "Names are separated by",
-        "Where one name ends and the next begins, in your files and as you type. The semicolon always separates names. A slash splits names like AC/DC.",
+        "Where one name ends and the next begins, in your files and as you type. The semicolon always separates names. A slash splits names like AC/DC, the word \"and\" those like Earth, Wind and Fire.",
         splits,
     ));
-    let sep = SEPARATORS.iter().find(|x| x.0 == s.name_separator).cloned();
+    let joiners: Vec<Separator> = s.joiners().into_iter().map(|(j, label)| Separator(j, label)).collect();
+    let sep = joiners.iter().find(|x| x.0 == s.name_separator).cloned();
     col = col.push(setting(
         "Written between names",
         "When saving. Most players, Android ones too, split names at a semicolon.",
-        pick_list(SEPARATORS, sep, |x| Message::Setting(Opt::Separator(x.0.to_string())))
+        pick_list(joiners, sep, |x| Message::Setting(Opt::Separator(x.0)))
             .placeholder(s.name_separator.clone())
             .text_size(13)
             .padding([5, 9])
@@ -434,6 +454,11 @@ fn settings_page(app: &App) -> El<'_> {
     ));
 
     col = col.push(section("Online", "Covers and posters found online."));
+    col = col.push(setting(
+        "IMDb ID in the file name too",
+        "The ID you keep goes into the comments. With this on, a movie's file name gets it as well, the way Jellyfin reads it: Movie [imdbid-tt0093603].",
+        switch(s.imdb_in_name, Opt::ImdbInName),
+    ));
     col = col.push(setting(
         "Language of covers",
         "Which country's store and posters are searched first.",
@@ -770,9 +795,9 @@ fn table_head<'a>(app: &'a App, px: &[f32], scale: f32) -> El<'a> {
     let k = theme::t();
     let mut head = Row::new().height(Length::Fill).align_y(Alignment::Center);
     for (i, (f, _)) in columns(app.editor.mode).iter().enumerate() {
-        let name = if *f == Field::Track { "#" } else { app.editor.mode.label(*f) };
+        let name = f.label(app.editor.mode);
         let mut r = row![line(name, 13.0).font(theme::SEMIBOLD)].spacing(4).align_y(Alignment::Center);
-        if let Some((_, down)) = app.editor.sort.filter(|(s, _)| s == f) {
+        if let Some((_, down)) = app.editor.sort.filter(|(s, _)| Col::Of(*s) == *f) {
             r = r.push(icon(if down { Icon::ChevronDown } else { Icon::ChevronUp }, 12.0).color(k.primary));
         }
         let b = button(r.height(Length::Fill)).padding(0).width(Length::Fill).height(Length::Fill).style(|_, s| {
@@ -780,7 +805,11 @@ fn table_head<'a>(app: &'a App, px: &[f32], scale: f32) -> El<'a> {
             let k = theme::t();
             button::Style { text_color: if hovered { k.primary } else { k.foreground }, ..Default::default() }
         });
-        let mut cell = row![container(b.on_press(Message::SortBy(*f))).clip(true).width(Length::Fill)];
+        let sort = match f {
+            Col::FileName => Message::SortByName,
+            Col::Of(f) => Message::SortBy(*f),
+        };
+        let mut cell = row![container(b.on_press(sort)).clip(true).width(Length::Fill)];
         if i + 1 < px.len() {
             let dragged = app.drag.as_ref().is_some_and(|d| d.column == i);
             let color = if dragged { k.primary } else { theme::a(k.foreground, 0.3) };
@@ -808,9 +837,10 @@ fn file_row<'a>(app: &App, e: &'a Entry, i: usize, px: &[f32]) -> El<'a> {
     let k = theme::t();
     let mut r = Row::new().height(Length::Fill).align_y(Alignment::Center);
     for ((f, _), w) in columns(app.editor.mode).iter().zip(px) {
-        let s = names::to_text(&e.tags.get(*f));
+        let s = f.text(e);
+        let video = app.editor.mode == Mode::Video;
         let cell: El = match (*f, s.is_empty()) {
-            (Field::Title, _) if e.error.is_some() => row![
+            (Col::FileName, _) | (Col::Of(Field::Title), _) if e.error.is_some() && (*f == Col::FileName || !video) => row![
                 icon(Icon::CircleAlert, 13.0).color(k.destructive),
                 line(e.file_name(), BODY).color(k.muted_fg),
             ]
@@ -818,8 +848,9 @@ fn file_row<'a>(app: &App, e: &'a Entry, i: usize, px: &[f32]) -> El<'a> {
             .align_y(Alignment::Center)
             .into(),
             // No title: show which file it is.
-            (Field::Title, true) => line(e.file_name(), BODY).color(k.muted_fg).into(),
-            (Field::Title, false) => line(s, BODY).into(),
+            (Col::Of(Field::Title), true) if !video => line(e.file_name(), BODY).color(k.muted_fg).into(),
+            (Col::FileName, _) => line(s, BODY).into(),
+            (Col::Of(Field::Title), false) if !video => line(s, BODY).into(),
             _ => line(s, 13.0).color(theme::a(k.foreground, 0.75)).into(),
         };
         let inner = container(cell).clip(true).width(Length::Fill);
@@ -909,7 +940,7 @@ fn form_pane(app: &App) -> El<'_> {
     top = top.push(text(heading).size(BODY).font(theme::SEMIBOLD).wrapping(text::Wrapping::WordOrGlyph));
     if let Some(e) = &first.error {
         col = col.push(text(format!("Can't read this file's tags: {e}")).size(SMALL).color(k.destructive));
-        if n == 1 && tagsmith_core::mend::problem(&first.path).is_some() {
+        if n == 1 && first.repairable {
             let b = label_button(Some(Icon::Wrench), "Repair").style(theme::btn_outline).on_press(Message::Repair(first.path.clone()));
             col = col.push(b);
         }
@@ -926,6 +957,9 @@ fn form_pane(app: &App) -> El<'_> {
     }
     if let Some(stem) = app.editor.file_stem() {
         col = col.push(file_name(app, stem));
+    }
+    if let Some(what) = app.editor.suggested() {
+        col = col.push(label_button(Some(Icon::ListOrdered), what).style(theme::btn_outline).on_press(Message::Episodes(Some(Fill::default()))));
     }
 
     // With several files, title and number are per file (below).
@@ -1073,6 +1107,7 @@ fn field(app: &App, f: Field) -> El<'_> {
     let hint = match (&base, edit) {
         (_, Some(e)) if e.is_empty() => "Will be cleared",
         (Shared::Mixed, _) => "Different values",
+        _ if app.editor.rows_differ(f) => "Different values",
         _ => "",
     };
     let mut head = row![muted(app.editor.mode.label(f))].align_y(Alignment::Center).height(20);
@@ -1097,8 +1132,8 @@ fn field(app: &App, f: Field) -> El<'_> {
     } else {
         let value = match (edit, &base) {
             (Some(e), _) => e.as_str(),
-            (None, Shared::Same(s)) => s.as_str(),
-            (None, Shared::Mixed) => "",
+            (None, Shared::Same(s)) if !app.editor.rows_differ(f) => s.as_str(),
+            (None, _) => "",
         };
         let list_hint = if hint.is_empty() && f.kind() == Kind::List { "Separate names with ;" } else { hint };
         let i = input(list_hint, value, edited).on_input(move |s| Message::Edit(f, s)).on_submit(Message::Save);
@@ -1420,6 +1455,59 @@ fn failed_dialog(app: &App) -> El<'_> {
     )
 }
 
+/// What the files' names say, to be confirmed: old titles are struck out by
+/// new ones.
+fn episodes_dialog(app: &App, fill: Fill) -> El<'_> {
+    let k = theme::t();
+    let plan = app.editor.plan_episodes(fill);
+    let choice = app.editor.episode_titles().into_iter().map(|(t, label)| {
+        label_button(None, label).style(theme::btn_segment(t == fill.titles)).on_press(Message::Episodes(Some(Fill { titles: t, ..fill }))).into()
+    });
+    let n = plan.len();
+    let rows = plan.into_iter().take(MAX_ROWS).map(|p| {
+        let part = |l: &str, s: &str| if s.is_empty() { String::new() } else { format!("{l} {s}") };
+        let about = [p.show.clone(), part("Season", &p.season), part("Episode", &p.episode), part("Year", &p.year)];
+        let about = about.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ·  ");
+        let cut = |e: El<'static>| container(e).clip(true).width(Length::Fill);
+        let same = p.title == p.old_title;
+        let old = match (same, p.old_title.is_empty()) {
+            (true, _) => "Title stays".to_string(),
+            (_, true) => "No title now".into(),
+            _ => format!("Now: {}", p.old_title),
+        };
+        let title = if p.title.is_empty() { "No title".to_string() } else { p.title };
+        let tracks = (!p.tracks.is_empty()).then(|| cut(line(format!("Audio and subtitles: {}", p.tracks.join(", ")), SMALL).color(k.muted_fg).into()));
+        column![
+            cut(line(folder_name(&p.path), SMALL).color(k.muted_fg).into()),
+            row![cut(line(title, BODY).font(theme::MEDIUM).into()), cut(line(about, 13.0).into())].spacing(12),
+            cut(line(old, SMALL).color(k.muted_fg).into()),
+        ]
+        .push(tracks)
+        .spacing(2)
+        .into()
+    });
+    let list = Column::with_children(rows).spacing(12).padding(Padding::ZERO.right(SCROLL_PAD));
+    let body = column![
+        row![muted("Title")].extend(choice).spacing(6).align_y(Alignment::Center),
+        container(scrollable(list).direction(vscroll()).style(theme::scroll).width(Length::Fill)).max_height(400),
+        checkbox(fill.tracks && fill.titles != Titles::Keep)
+            .label("The title in the names of audio and subtitles too")
+            .on_toggle_maybe((fill.titles != Titles::Keep).then_some(move |on| Message::Episodes(Some(Fill { tracks: on, ..fill }))))
+            .size(16)
+            .text_size(SMALL),
+        muted("From the names of the files and their folders. Nothing is saved until you press Save."),
+    ];
+    wide_dialog(
+        720.0,
+        "Suggested titles",
+        body.spacing(12).into(),
+        row![
+            label_button(Some(Icon::Check), format!("Fill in {}", count(n))).style(theme::btn_primary).on_press(Message::UseEpisodes),
+            label_button(None, "Cancel").style(theme::btn_ghost).on_press(Message::Episodes(None)),
+        ],
+    )
+}
+
 fn folders_dialog(app: &App) -> El<'_> {
     wide_dialog(
         640.0,
@@ -1605,7 +1693,7 @@ fn choice_list(list: &[Choice]) -> El<'_> {
     let rows = list.iter().enumerate().map(|(i, c)| {
         let names = column![
             container(line(c.title.as_str(), BODY).font(theme::MEDIUM)).clip(true),
-            container(line(c.by.as_str(), SMALL).color(k.muted_fg)).clip(true),
+            container(line([c.by.as_str(), c.imdb.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ·  "), SMALL).color(k.muted_fg)).clip(true),
         ];
         let r = row![
             names.spacing(2).width(Length::Fill),
@@ -1622,6 +1710,26 @@ fn choice_list(list: &[Choice]) -> El<'_> {
     });
     let col = Column::with_children(rows).spacing(2).padding(Padding::ZERO.right(SCROLL_PAD));
     scrollable(col).direction(vscroll()).style(theme::scroll).width(Length::Fill).height(Length::Fill).into()
+}
+
+/// Its IMDb number, to keep in the comments and, if the settings say so, in the
+/// file name for Jellyfin.
+fn imdb_line<'a>(app: &'a App, id: &'a str) -> El<'a> {
+    let in_name = app.settings.imdb_in_name;
+    let kept = app.editor.imdb_kept(id, in_name);
+    let both = app.editor.imdb_renames(id, in_name);
+    let what = match (kept, both) {
+        (true, true) => "It is in the comments and the file name. Saved when you press Save.",
+        (true, false) => "It is in the comments. Saved when you press Save.",
+        (false, _) => "Says which one this is when several have the same name.",
+    };
+    let mut r = row![text(format!("IMDb ID  {id}")).size(BODY).font(theme::MEDIUM), container(muted(what)).width(Length::Fill)];
+    if !kept {
+        let label = if both { "Keep in comments and file name" } else { "Keep in comments" };
+        r = r.push(label_button(Some(Icon::FilePen), label).style(theme::btn_outline).on_press(Message::KeepImdb(id.to_string())));
+    }
+    r = r.push(label_button(None, "Copy").style(theme::btn_ghost).on_press(Message::CopyText(id.to_string())));
+    r.spacing(10).align_y(Alignment::Center).into()
 }
 
 fn choice_pictures<'a>(app: &'a App, o: &'a Online, c: &'a Choice) -> El<'a> {
@@ -1651,6 +1759,9 @@ fn choice_pictures<'a>(app: &'a App, o: &'a Online, c: &'a Choice) -> El<'a> {
     };
     let video = app.editor.mode == Mode::Video;
     let mut grid = Column::new().spacing(8).padding(Padding::ZERO.right(SCROLL_PAD));
+    if video && !c.imdb.is_empty() {
+        grid = grid.push(imdb_line(app, &c.imdb));
+    }
     for (wide, label, (columns, height)) in [(false, "Vertical", TALL), (true, "Horizontal", WIDE)] {
         let these: Vec<usize> = c.pictures.iter().enumerate().filter(|(_, f)| f.wide == wide).map(|(i, _)| i).collect();
         if video && !these.is_empty() {

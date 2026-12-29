@@ -14,7 +14,7 @@ pub fn explain(path: &Path, err: String) -> String {
     }
     let detail = err.trim_start_matches("Failed to save tags: ");
     let mut head = Vec::new();
-    let read = std::fs::File::open(path).and_then(|f| f.take(64 * 1024).read_to_end(&mut head));
+    let read = crate::storage::open(path).and_then(|f| f.take(64 * 1024).read_to_end(&mut head));
     if read.is_ok() && head.is_empty() {
         return "The file is empty: it has no sound and no tags.".into();
     }

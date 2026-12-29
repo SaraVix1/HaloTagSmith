@@ -31,6 +31,10 @@ pub struct Found {
     pub wide: bool,
     /// Where [`more_pictures`] finds others of the same.
     pub more: String,
+    /// "tt0093603"; films and series only, and not from every source.
+    pub imdb: String,
+    /// Where [`imdb_of`] finds that when it isn't known yet.
+    pub imdb_at: String,
 }
 
 /// One film, album or book, to be confirmed by the user before any of its
@@ -41,6 +45,8 @@ pub struct Choice {
     pub by: String,
     pub info: String,
     pub source: &'static str,
+    pub imdb: String,
+    pub imdb_at: String,
     /// Editions of the same can have different covers.
     pub pictures: Vec<Found>,
 }
@@ -51,11 +57,11 @@ pub fn choices(found: Vec<Found>) -> Vec<Choice> {
         let info = [f.language.as_str(), f.info.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
         let same = |c: &&mut Choice| {
             let eq = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
-            c.source == f.source && eq(&c.title, &f.title) && eq(&c.by, &f.by) && c.info == info
+            c.source == f.source && eq(&c.title, &f.title) && eq(&c.by, &f.by) && c.info == info && c.imdb == f.imdb && c.imdb_at == f.imdb_at
         };
         match out.iter_mut().find(same) {
             Some(c) => c.pictures.push(f),
-            None => out.push(Choice { title: f.title.clone(), by: f.by.clone(), info, source: f.source, pictures: vec![f] }),
+            None => out.push(Choice { title: f.title.clone(), by: f.by.clone(), info, source: f.source, imdb: f.imdb.clone(), imdb_at: f.imdb_at.clone(), pictures: vec![f] }),
         }
     }
     out
@@ -188,7 +194,7 @@ pub fn suggest(m: Mode, e: &Entry) -> (String, String) {
     let text = |o: &Option<String>| o.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
     let name = || {
         let stem = e.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        if m == Mode::Video { clean_name(&stem) } else { (stem, None) }
+        if m == Mode::Video { clean_name(&without_imdb(&stem)) } else { (stem, None) }
     };
     match m {
         Mode::Music => {
@@ -197,6 +203,13 @@ pub fn suggest(m: Mode, e: &Entry) -> (String, String) {
         }
         Mode::Books => (text(&t.album).unwrap_or_else(|| name().0), first(&t.artists)),
         Mode::Video => {
+            // Its name or comments say which film it is.
+            let id = e.path.file_stem().and_then(|s| imdb_in(&s.to_string_lossy()));
+            // (In an episode's comments it is that of the series.)
+            let noted = || t.comment.as_deref().and_then(imdb_in_comment);
+            if let Some(id) = id.filter(|_| crate::episode::read(&e.path).is_none()).or_else(noted) {
+                return (id, String::new());
+            }
             let year = t.year.map(|y| y.to_string());
             // An episode's year isn't when its series started.
             match text(&t.series) {
@@ -231,11 +244,21 @@ fn is_episode(word: &str) -> bool {
     l.strip_prefix('s').and_then(|r| r.split_once('e')).is_some_and(|(a, b)| digits(a) && digits(b))
 }
 
+/// "www.site.com - Some Film" → "Some Film", as downloads are often called.
+fn without_www(stem: &str) -> &str {
+    let mut left = stem.trim_start();
+    while left.trim_start_matches(['[', '(']).get(..4).is_some_and(|s| s.eq_ignore_ascii_case("www.")) {
+        let Some((_, rest)) = left.split_once(char::is_whitespace) else { return stem };
+        left = rest.trim_start_matches(|c: char| c.is_whitespace() || "-_|".contains(c));
+    }
+    if left.is_empty() { stem } else { left }
+}
+
 /// "The.Movie.2014.1080p.x264" → "The Movie", 2014.
-fn clean_name(stem: &str) -> (String, Option<String>) {
+pub(crate) fn clean_name(stem: &str) -> (String, Option<String>) {
     let mut words = Vec::new();
     let mut year = None;
-    for w in stem.split(|c: char| c.is_whitespace() || "._[](){}".contains(c)).filter(|w| !w.is_empty()) {
+    for w in without_www(stem).split(|c: char| c.is_whitespace() || "._[](){}".contains(c)).filter(|w| !w.is_empty()) {
         let l = w.to_lowercase();
         let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
         let quality = l.strip_suffix('p').is_some_and(|n| digits(n) && n.len() >= 3);
@@ -244,7 +267,7 @@ fn clean_name(stem: &str) -> (String, Option<String>) {
                 year = Some(l);
                 break;
             }
-            if is_episode(w) || quality || ["4k", "bluray", "brrip", "webrip", "web-dl", "hdrip", "dvdrip", "x264", "x265", "hevc"].contains(&l.as_str()) {
+            if is_episode(w) || quality || ["4k", "bluray", "brrip", "webrip", "web-dl", "webdl", "hdtv", "bdrip", "uhd", "hdrip", "dvdrip", "x264", "x265", "hevc"].contains(&l.as_str()) {
                 break;
             }
         }
@@ -269,6 +292,59 @@ pub fn imdb(s: &str) -> Option<String> {
     };
     let digits = word.strip_prefix("tt").or_else(|| word.strip_prefix("TT"))?;
     ((7..=10).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())).then(|| format!("tt{digits}"))
+}
+
+/// The place of "[imdbid-tt0093603]" in a file's name, and the number.
+fn imdb_mark(name: &str) -> Option<(std::ops::Range<usize>, String)> {
+    // (Only ASCII letters change, so places stay the same.)
+    let from = name.to_ascii_lowercase().find("[imdbid")?;
+    let to = from + name[from..].find(']')?;
+    let id = imdb(name[from + "[imdbid".len()..to].trim_start_matches(['-', '=', ' ']))?;
+    Some((from..to + 1, id))
+}
+
+/// The IMDb number in a file's name.
+pub fn imdb_in(name: &str) -> Option<String> {
+    imdb_mark(name).map(|(_, id)| id)
+}
+
+/// A file's name without the number.
+pub fn without_imdb(name: &str) -> String {
+    match imdb_mark(name) {
+        Some((r, _)) => format!("{} {}", name[..r.start].trim_end(), name[r.end..].trim_start()).trim().to_string(),
+        None => name.to_string(),
+    }
+}
+
+/// With this one, as Jellyfin reads it.
+pub fn with_imdb(name: &str, id: &str) -> String {
+    format!("{} [imdbid-{id}]", without_imdb(name)).trim().to_string()
+}
+
+/// The place of the number in a comment like "IMDb: tt0093603".
+fn imdb_noted(comment: &str) -> Option<std::ops::Range<usize>> {
+    let low = comment.to_ascii_lowercase();
+    low.match_indices("imdb").find_map(|(at, _)| {
+        let after = low[at + 4..].trim_start_matches("id");
+        let word = after.trim_start_matches([':', '=', '-', ' ', '#']);
+        let from = low.len() - word.len();
+        let len = word.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(word.len());
+        imdb(&word[..len]).map(|_| from..from + len)
+    })
+}
+
+/// The IMDb number in a file's comments.
+pub fn imdb_in_comment(comment: &str) -> Option<String> {
+    imdb_noted(comment).and_then(|r| imdb(&comment[r]))
+}
+
+/// The comments with this number; whatever else they say stays.
+pub fn comment_with_imdb(comment: &str, id: &str) -> String {
+    match (imdb_noted(comment), comment.trim()) {
+        (Some(r), _) => format!("{}{id}{}", &comment[..r.start], &comment[r.end..]),
+        (None, "") => format!("IMDb: {id}"),
+        (None, c) => format!("{c} | IMDb: {id}"),
+    }
 }
 
 /// The sources that know the IMDb number asked for.
@@ -298,7 +374,10 @@ pub fn search(a: &Ask) -> Answer {
     if let Some(known) = lock().get_or_insert_default().get(&a) {
         return known.clone();
     }
-    let answer = search_in(&if by_number { imdb_sources(&a) } else { sources(&a) }, &a);
+    let mut answer = search_in(&if by_number { imdb_sources(&a) } else { sources(&a) }, &a);
+    if by_number {
+        answer.found.iter_mut().for_each(|f| f.imdb = a.title.clone());
+    }
     if answer.problem.is_none() {
         lock().get_or_insert_default().insert(a, answer.clone());
     }
@@ -633,12 +712,36 @@ fn open_library(a: &Ask) -> Result<Vec<Found>, String> {
 
 fn wikipedia(a: &Ask) -> Result<Vec<Found>, String> {
     let q = plain(&format!("{} {} {} film", a.title, a.by, a.language.codes().0));
-    Ok(wikipedia_found(&wikipedia_pages(&[("generator", "search"), ("gsrlimit", "10"), ("gsrsearch", &q)])?, false))
+    Ok(wikidata_imdb(wikipedia_found(&wikipedia_pages(&[("generator", "search"), ("gsrlimit", "10"), ("gsrsearch", &q)])?, false)))
+}
+
+const WIKIDATA: &str = "https://www.wikidata.org/w/api.php";
+
+/// Wikidata knows the IMDb numbers of what is in Wikipedia. Without an answer
+/// the films are there all the same.
+fn wikidata_imdb(mut found: Vec<Found>) -> Vec<Found> {
+    let items: Vec<String> = found.iter().map(|f| f.imdb.clone()).filter(|i| !i.is_empty()).collect();
+    let query = [("action", "wbgetentities"), ("format", "json"), ("props", "claims"), ("ids", &items.join("|"))];
+    let j = if items.is_empty() { Json::Null } else { json(WIKIDATA, &query).unwrap_or_default() };
+    for f in &mut found {
+        f.imdb = imdb_claim(&j["entities"][&f.imdb]);
+    }
+    found
+}
+
+fn imdb_claim(item: &Json) -> String {
+    item["claims"]["P345"][0]["mainsnak"]["datavalue"]["value"].as_str().and_then(imdb).unwrap_or_default()
+}
+
+/// The IMDb number of a film or series the user has chosen, from its
+/// [`Found::imdb_at`]. `key` is theirs for TMDB.
+pub fn imdb_of(at: &str, key: &str) -> Option<String> {
+    let j = tmdb_get(&format!("{at}/external_ids"), &[], key).ok()?;
+    imdb(j["imdb_id"].as_str()?)
 }
 
 /// The article Wikidata has for this IMDb number.
 fn wikipedia_imdb(a: &Ask) -> Result<Vec<Found>, String> {
-    const WIKIDATA: &str = "https://www.wikidata.org/w/api.php";
     let which = format!("haswbstatement:P345={}", a.title);
     let j = json(WIKIDATA, &[("action", "query"), ("format", "json"), ("list", "search"), ("srlimit", "1"), ("srsearch", &which)])?;
     let Some(id) = j["query"]["search"][0]["title"].as_str() else { return Ok(Vec::new()) };
@@ -653,7 +756,8 @@ fn wikipedia_pages(which: &[(&str, &str)]) -> Result<Json, String> {
         ("action", "query"),
         ("format", "json"),
         ("formatversion", "2"),
-        ("prop", "pageimages|description|extracts"),
+        ("prop", "pageimages|description|extracts|pageprops"),
+        ("ppprop", "wikibase_item"),
         ("piprop", "thumbnail|original"),
         ("pilicense", "any"),
         ("pilimit", "10"),
@@ -701,7 +805,9 @@ fn wikipedia_found(j: &Json, sure: bool) -> Vec<Found> {
             },
             full,
             wide: p["original"]["width"].as_i64() > p["original"]["height"].as_i64(),
-            more: String::new(),
+            // (The number of its item in Wikidata, until `wikidata_imdb`.)
+            imdb: text(&p["pageprops"]["wikibase_item"]),
+            ..Default::default()
         })
     });
     found.collect()
@@ -710,22 +816,25 @@ fn wikipedia_found(j: &Json, sure: bool) -> Vec<Found> {
 /// The Movie Database: large posters of nearly every film and series. Also
 /// finds an IMDb number (tt0093603).
 fn tmdb(a: &Ask) -> Result<Vec<Found>, String> {
-    let (title, key) = (a.title.as_str(), a.key.as_str());
-    let mut r = match imdb(title).is_some() {
-        true => request(&format!("https://api.themoviedb.org/3/find/{title}")).query("external_source", "imdb_id"),
-        false => request("https://api.themoviedb.org/3/search/multi").query("query", title),
-    };
-    // They give out a short key and a long token; either will do.
-    r = if key.len() > 40 { r.set("Authorization", &format!("Bearer {key}")) } else { r.query("api_key", key) };
-    let j: Json = match r.call() {
-        Ok(r) => r.into_json().map_err(|_| "an answer that makes no sense")?,
-        Err(ureq::Error::Status(401, _)) => return Err("the key isn't accepted".into()),
-        Err(ureq::Error::Status(429 | 503, _)) => return Err("busy, try again in a moment".into()),
-        Err(ureq::Error::Status(code, _)) => return Err(format!("error {code}")),
-        // (Not the error itself: it can hold the address, and so the key.)
-        Err(ureq::Error::Transport(_)) => return Err("no connection".into()),
+    let j = match imdb(&a.title).is_some() {
+        true => tmdb_get(&format!("find/{}", a.title), &[("external_source", "imdb_id")], &a.key)?,
+        false => tmdb_get("search/multi", &[("query", &a.title)], &a.key)?,
     };
     Ok(tmdb_found(&j, &a.by))
+}
+
+fn tmdb_get(what: &str, query: &[(&str, &str)], key: &str) -> Result<Json, String> {
+    let r = query.iter().fold(request(&format!("https://api.themoviedb.org/3/{what}")), |r, (k, v)| r.query(k, v));
+    // They give out a short key and a long token; either will do.
+    let r = if key.len() > 40 { r.set("Authorization", &format!("Bearer {key}")) } else { r.query("api_key", key) };
+    match r.call() {
+        Ok(r) => r.into_json().map_err(|_| "an answer that makes no sense".into()),
+        Err(ureq::Error::Status(401, _)) => Err("the key isn't accepted".into()),
+        Err(ureq::Error::Status(429 | 503, _)) => Err("busy, try again in a moment".into()),
+        Err(ureq::Error::Status(code, _)) => Err(format!("error {code}")),
+        // (Not the error itself: it can hold the address, and so the key.)
+        Err(ureq::Error::Transport(_)) => Err("no connection".into()),
+    }
 }
 
 fn tmdb_found(j: &Json, year: &str) -> Vec<Found> {
@@ -750,6 +859,7 @@ fn tmdb_found(j: &Json, year: &str) -> Vec<Found> {
                     Some(Language::name(code)).filter(|n| !n.is_empty()).unwrap_or_else(|| code.to_string())
                 },
                 source: "TMDB",
+                imdb_at: r["id"].as_i64().map(|id| format!("{}/{id}", if film { "movie" } else { "tv" })).unwrap_or_default(),
                 ..Default::default()
             };
             // Other years stay, further down.
@@ -792,6 +902,8 @@ fn tvmaze_show(s: &Json) -> Option<Found> {
         full: s["image"]["original"].as_str()?.to_string(),
         wide: false,
         more: format!("https://api.tvmaze.com/shows/{}/images", s["id"].as_i64()?),
+        imdb: s["externals"]["imdb"].as_str().and_then(imdb).unwrap_or_default(),
+        imdb_at: String::new(),
     })
 }
 
@@ -969,6 +1081,25 @@ mod tests {
         assert_eq!(choices(f.clone())[0].pictures.len(), 2, "both shapes of one film");
         assert_eq!(f[0].full, "https://image.tmdb.org/t/p/w780/a.jpg");
         assert_eq!(tmdb_found(&serde_json::json!({"movie_results": j["results"]}), "").len(), 4);
+    }
+
+    #[test]
+    fn imdb_numbers_in_names() {
+        assert_eq!(with_imdb("Nayakan (1987)", "tt0093603"), "Nayakan (1987) [imdbid-tt0093603]");
+        assert_eq!(with_imdb("நாயகன் [IMDbID=tt1111111] 1080p", "tt0093603"), "நாயகன் 1080p [imdbid-tt0093603]");
+        assert_eq!(imdb_in("Don [imdbid-tt0077451]").as_deref(), Some("tt0077451"));
+        assert_eq!((imdb_in("Don [imdbid-x]"), without_imdb("Don [x]")), (None, "Don [x]".to_string()));
+        let item = serde_json::json!({"claims": {"P345": [{"mainsnak": {"datavalue": {"value": "tt0093603"}}}]}});
+        assert_eq!((imdb_claim(&item), imdb_claim(&Json::Null)), ("tt0093603".to_string(), String::new()));
+    }
+
+    #[test]
+    fn imdb_numbers_in_comments() {
+        assert_eq!(comment_with_imdb("", "tt0093603"), "IMDb: tt0093603");
+        assert_eq!(comment_with_imdb("நல்ல படம்", "tt0093603"), "நல்ல படம் | IMDb: tt0093603");
+        assert_eq!(comment_with_imdb("My copy | IMDb: tt1111111 (old)", "tt0093603"), "My copy | IMDb: tt0093603 (old)");
+        assert_eq!(imdb_in_comment("imdbid=TT0093603").as_deref(), Some("tt0093603"));
+        assert_eq!(imdb_in_comment("From https://www.imdb.com/ and IMDb, tt12"), None);
     }
 
     #[test]

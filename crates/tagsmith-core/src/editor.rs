@@ -9,9 +9,11 @@ use std::path::PathBuf;
 use halo_tags::{Field, Value};
 
 use crate::edit::{Change, Outcome, FRONT_COVER};
+use crate::episode::{self, Fill, Planned, Titles};
 use crate::folder::{self, Entry, FieldOrder, Filters};
 use crate::mode::{shared, Mode, Shared};
 use crate::known::{Known, PEOPLE};
+use crate::online;
 use crate::rename::{self, Renaming};
 use crate::suggest::{self, Suggestion};
 use crate::video::{Track, TrackKind};
@@ -56,6 +58,9 @@ pub fn count(n: usize) -> String {
 pub struct Editor {
     pub entries: Vec<Entry>,
     pub mode: Mode,
+    /// The folder and its real path, where files are reached under a made-up
+    /// one: folders have names of shows.
+    pub called: Option<(PathBuf, PathBuf)>,
     /// Opened as audiobooks, but no file is marked as one: all audio is.
     all_books: bool,
 
@@ -92,6 +97,8 @@ pub struct Editor {
     pub file_edit: Option<String>,
     /// The old title in the other track names changes with the title.
     pub tracks_follow: bool,
+    /// The title goes into track names without it too.
+    tracks_titled: bool,
     /// A saved file's other name fields are written in the names style too.
     pub tidy_names: bool,
 
@@ -103,6 +110,7 @@ impl Default for Editor {
         Editor {
             entries: Vec::new(),
             mode: Mode::Music,
+            called: None,
             all_books: false,
             filter_field: Mode::Music.filters()[0],
             filters: Filters::new(),
@@ -126,6 +134,7 @@ impl Default for Editor {
             track_edits: BTreeMap::new(),
             file_edit: None,
             tracks_follow: true,
+            tracks_titled: false,
             tidy_names: true,
             undo: Vec::new(),
         }
@@ -135,6 +144,7 @@ impl Default for Editor {
 impl Editor {
     pub fn dirty(&self) -> bool {
         !self.edits.is_empty() || !self.row_edits.is_empty() || self.cover_edit.is_some() || !self.track_edits.is_empty() || self.file_edit.is_some()
+            || self.tracks_titled && self.tracks_follow && self.following() > 0
     }
 
     pub fn chosen(&self) -> Option<&BTreeSet<String>> {
@@ -250,6 +260,12 @@ impl Editor {
             Some((s, true)) if s == f => None,
             _ => Some((f, false)),
         };
+        self.refresh_files();
+    }
+
+    /// By folder and file name, as the files were found.
+    pub fn sort_by_name(&mut self) {
+        self.sort = None;
         self.refresh_files();
     }
 
@@ -436,6 +452,7 @@ impl Editor {
     }
 
     pub fn revert_field(&mut self, f: Field) {
+        self.tracks_titled &= f != Field::Title;
         self.edits.remove(&FieldOrder(f));
         self.drop_rows(f);
     }
@@ -445,6 +462,178 @@ impl Editor {
         let paths: Vec<PathBuf> = self.targets().take(MAX_ROWS).map(|e| e.path.clone()).collect();
         for (i, p) in paths.into_iter().enumerate() {
             self.edit_row(p, self.mode.number(), (i + 1).to_string());
+        }
+    }
+
+    /// Did suggestions or the files' names give the selected files different
+    /// values?
+    pub fn rows_differ(&self, f: Field) -> bool {
+        self.selected.len() > 1 && !self.edits.contains_key(&FieldOrder(f)) && self.is_edited(f)
+    }
+
+    fn real(&self, e: &Entry) -> PathBuf {
+        let below = self.called.as_ref().and_then(|(under, real)| Some(real.join(e.path.strip_prefix(under).ok()?)));
+        below.unwrap_or_else(|| e.path.clone())
+    }
+
+    /// The button that offers what the names of the selected videos say; `None`
+    /// when that is in the form already, or nothing.
+    pub fn suggested(&self) -> Option<String> {
+        if self.mode != Mode::Video {
+            return None;
+        }
+        let n = self.selected.len();
+        if n > 1 {
+            let any = self.targets().any(|e| episode::read(&self.real(e)).is_some() || episode::film(&self.real(e)).is_some());
+            return any.then(|| format!("Suggest titles for {n} videos"));
+        }
+        let p = self.plan_episodes(Fill::default()).pop().filter(|p| !p.same)?;
+        Some(format!("Suggested: {}", if p.year.is_empty() { p.title } else { format!("{} · {}", p.title, p.year) }))
+    }
+
+    /// Title, show, season, episode and year of the selected videos, from the
+    /// names of the files and their folders. A show or season typed in the
+    /// form stays.
+    pub fn plan_episodes(&self, fill: Fill) -> Vec<Planned> {
+        if self.mode != Mode::Video {
+            return Vec::new();
+        }
+        self.targets().filter_map(|e| self.plan(e, fill)).collect()
+    }
+
+    fn plan(&self, e: &Entry, fill: Fill) -> Option<Planned> {
+        let old_title = self.now(e, Field::Title);
+        let old = [Field::Series, Field::Disc, Field::SeriesPart].map(|f| self.now(e, f));
+        let mut p = match episode::read(&self.real(e)) {
+            Some(found) => {
+                let show = match found.show {
+                    // (A tag that only differs in dots and capitals stays.)
+                    Some(s) if !self.is_edited(Field::Series) && names::key(&s) != names::key(&old[0]) => s,
+                    _ => old[0].clone(),
+                };
+                let season = match found.season {
+                    Some(s) if !self.is_edited(Field::Disc) => s.to_string(),
+                    _ => old[1].clone(),
+                };
+                let title = match (fill.titles, found.name) {
+                    (Titles::Keep, _) => old_title.clone(),
+                    (Titles::Name, Some(name)) => name,
+                    _ => episode::title(&show, &season, found.episode),
+                };
+                Planned { show, season, episode: found.episode.to_string(), title, ..Default::default() }
+            }
+            None => {
+                let (title, year) = episode::film(&self.real(e))?;
+                let old_year = self.now(e, Field::Year);
+                // The year in the tag may be the better one.
+                let year = Some(old_year.clone()).filter(|y| !y.is_empty()).or(year).unwrap_or_default();
+                let title = if fill.titles == Titles::Keep { old_title.clone() } else { title };
+                Planned { film: true, title, year, old_year, ..Default::default() }
+            }
+        };
+        if fill.tracks && fill.titles != Titles::Keep {
+            let named = |t: &Track| self.titled(e, t, &p.title).filter(|n| *n != t.name);
+            p.tracks = e.tracks.iter().filter(|t| !self.track_edits.contains_key(&t.id)).filter_map(named).collect();
+        }
+        p.same = p.title == old_title && p.year == p.old_year && p.tracks.is_empty() && (p.film || [&p.show, &p.season, &p.episode] == old.each_ref());
+        Some(Planned { path: e.path.clone(), old_title, ..p })
+    }
+
+    /// The titles to choose from, and what to call them.
+    pub fn episode_titles(&self) -> Vec<(Titles, &'static str)> {
+        let found: Vec<_> = self.targets().map(|e| episode::read(&self.real(e))).collect();
+        let any = found.iter().any(Option::is_some);
+        let named = found.iter().flatten().any(|e| e.name.is_some());
+        let first = if any { "Show and episode" } else { "From the file name" };
+        let all = [(Titles::Show, first), (Titles::Name, "Episode name"), (Titles::Keep, "Keep titles")];
+        all.into_iter().filter(|(t, _)| named || *t != Titles::Name).collect()
+    }
+
+    /// Put that into the form.
+    pub fn use_episodes(&mut self, fill: Fill) {
+        let plan = self.plan_episodes(fill);
+        let all = |film: bool, of: fn(&Planned) -> &String| {
+            let rows = plan.iter().filter(|p| p.film == film).map(|p| (p.path.clone(), of(p).clone()));
+            rows.filter(|(_, t)| !t.is_empty()).collect::<Vec<_>>()
+        };
+        let mut to = vec![(Field::SeriesPart, all(false, |p| &p.episode)), (Field::Year, all(true, |p| &p.year))];
+        // What is typed is in the form already.
+        for (f, l) in [(Field::Series, all(false, |p| &p.show)), (Field::Disc, all(false, |p| &p.season))] {
+            if !self.is_edited(f) {
+                to.push((f, l));
+            }
+        }
+        if fill.titles != Titles::Keep {
+            to.push((Field::Title, plan.iter().filter(|p| !p.title.is_empty()).map(|p| (p.path.clone(), p.title.clone())).collect()));
+        }
+        for (f, l) in to {
+            self.edit_each(f, l);
+        }
+        self.tracks_titled = fill.tracks && fill.titles != Titles::Keep;
+        self.tracks_follow |= self.tracks_titled;
+    }
+
+    // ── IMDb numbers ──────────────────────────────────────────────────────────
+
+    /// The selected film's file name with its IMDb number in it, as Jellyfin
+    /// reads it: "Nayakan [imdbid-tt0093603]". (It doesn't read tags for that.)
+    /// `None` for several files, and for episodes: there it belongs in the
+    /// name of the series' folder.
+    fn name_with_imdb(&self, id: &str) -> Option<String> {
+        let e = self.one().filter(|_| self.mode == Mode::Video)?;
+        if episode::read(&self.real(e)).is_some() || !self.now(e, Field::SeriesPart).trim().is_empty() {
+            return None;
+        }
+        let name = self.file_edit.clone().or_else(|| self.file_stem())?;
+        Some(online::with_imdb(&name, id))
+    }
+
+    /// Will keeping the number change the file name as well?
+    pub fn imdb_renames(&self, id: &str, in_name: bool) -> bool {
+        in_name && self.name_with_imdb(id).is_some()
+    }
+
+    /// Note the IMDb number in the comments of the selected videos; with
+    /// `in_name` in a film's file name too.
+    pub fn keep_imdb(&mut self, id: &str, in_name: bool) {
+        if self.mode != Mode::Video {
+            return;
+        }
+        let all = self.targets().map(|e| (e.path.clone(), online::comment_with_imdb(&self.now(e, Field::Comment), id))).collect();
+        self.edit_each(Field::Comment, all);
+        if let Some(name) = self.name_with_imdb(id).filter(|_| in_name) {
+            self.edit_file_name(name);
+        }
+    }
+
+    /// Is it there already?
+    pub fn imdb_kept(&self, id: &str, in_name: bool) -> bool {
+        let noted = |e: &Entry| online::imdb_in_comment(&self.now(e, Field::Comment)).as_deref() == Some(id);
+        let named = !in_name || self.name_with_imdb(id).is_none_or(|n| Some(n) == self.file_edit.clone().or_else(|| self.file_stem()));
+        named && self.targets().all(noted)
+    }
+
+    /// A field of `e` as it stands in the form.
+    fn now(&self, e: &Entry, f: Field) -> String {
+        let row = self.row_edits.get(&(e.path.clone(), FieldOrder(f)));
+        row.or_else(|| self.edits.get(&FieldOrder(f))).cloned().unwrap_or_else(|| names::to_text(&e.tags.get(f)))
+    }
+
+    /// Set a field in single files; as if typed when that is all of them.
+    fn edit_each(&mut self, f: Field, all: Vec<(PathBuf, String)>) {
+        let Some((_, first)) = all.first().cloned() else { return };
+        if !self.per_file(f) && all.len() == self.targets().count() && all.iter().all(|(_, t)| *t == first) {
+            return self.edit(f, first);
+        }
+        // Typed for all of them: it stays in the others.
+        if let Some(typed) = self.edits.remove(&FieldOrder(f)) {
+            let others: Vec<PathBuf> = self.targets().map(|e| e.path.clone()).filter(|p| all.iter().all(|(of, _)| of != p)).collect();
+            for p in others {
+                self.edit_row(p, f, typed.clone());
+            }
+        }
+        for (path, text) in all {
+            self.edit_row(path, f, text);
         }
     }
 
@@ -546,7 +735,7 @@ impl Editor {
                 Some(name) if self.selected.len() == 1 => Some(rename::to(&e.path, name)?),
                 _ => None,
             };
-            // A file being saved gets its other names written with "; " too.
+            // A file being saved gets its other names written the same way too.
             if self.tidy_names && !fields.is_empty() && self.mode != Mode::Video {
                 for f in Field::ALL.into_iter().filter(|f| f.kind() == halo_tags::Kind::List) {
                     if let Value::List(l) = e.tags.get(f) {
@@ -609,6 +798,7 @@ impl Editor {
         self.track_edits.clear();
         self.file_edit = None;
         self.tracks_follow = true;
+        self.tracks_titled = false;
     }
 
     /// A field of one of several selected files.
@@ -730,6 +920,9 @@ impl Editor {
         if self.mode != Mode::Video || !matches!(t.kind, TrackKind::Audio | TrackKind::Subtitle) {
             return None;
         }
+        if let Some(title) = self.title_of(e).filter(|_| self.tracks_titled) {
+            return self.titled(e, t, &title).filter(|n| *n != t.name);
+        }
         let row = self.row_edits.get(&(e.path.clone(), FieldOrder(Field::Title)));
         let title = row.or_else(|| self.edits.get(&FieldOrder(Field::Title)));
         let file = self.file_edit.as_ref().filter(|_| self.selected.len() == 1);
@@ -739,6 +932,18 @@ impl Editor {
         let mut old = [(e.tags.title.clone(), title.or(file)), (stem, file.or(title))];
         old.sort_by_key(|(o, _)| std::cmp::Reverse(o.as_ref().map_or(0, String::len)));
         old.into_iter().find_map(|(o, new)| names::retitle(&t.name, &o?, new?))
+    }
+
+    /// The name of `t` with `title` in it: instead of the old one, or before
+    /// its language.
+    fn titled(&self, e: &Entry, t: &Track, title: &str) -> Option<String> {
+        if !matches!(t.kind, TrackKind::Audio | TrackKind::Subtitle) {
+            return None;
+        }
+        let stem = e.path.file_stem().map(|s| s.to_string_lossy().into_owned());
+        let name = [e.tags.title.clone(), stem].into_iter().flatten().find_map(|old| names::retitle(&t.name, &old, title));
+        let to = suggest::track_name(title, &t.language, name.as_ref().unwrap_or(&t.name));
+        to.map(|(n, _)| n).or(name)
     }
 
     /// How many track names the changed title is in.
@@ -767,9 +972,13 @@ impl Editor {
     }
 
     /// The one selected file's name (as typed), unless that is its title
-    /// already.
+    /// already; a film's without the year and the rest that isn't its title.
     pub fn file_title(&self) -> Option<String> {
-        let name = self.file_edit.clone().or_else(|| self.file_stem())?;
+        let mut name = online::without_imdb(&self.file_edit.clone().or_else(|| self.file_stem())?);
+        let as_file = PathBuf::from(format!("{name}.mkv"));
+        if self.mode == Mode::Video && episode::read(&as_file).is_none() {
+            name = episode::film(&as_file).map_or(name, |(title, _)| title);
+        }
         let title = self.edits.get(&FieldOrder(Field::Title)).or(self.one()?.tags.title.as_ref());
         (title != Some(&name)).then_some(name)
     }
@@ -777,8 +986,11 @@ impl Editor {
     /// The other way round: its title, as far as file names can hold it.
     pub fn title_file(&self) -> Option<String> {
         let title = self.edits.get(&FieldOrder(Field::Title)).or(self.one()?.tags.title.as_ref())?;
-        let title = rename::clean(title);
+        let mut title = rename::clean(title);
         let name = self.file_edit.clone().or_else(|| self.file_stem())?;
+        if let Some(id) = online::imdb_in(&name).filter(|_| !title.is_empty()) {
+            title = online::with_imdb(&title, &id);
+        }
         (!title.is_empty() && title != name).then_some(title)
     }
 

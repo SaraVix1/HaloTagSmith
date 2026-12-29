@@ -13,24 +13,29 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use crate::folder::ext;
+use crate::storage::{self, Beside};
 
 /// Audio copied along with the tag, for the library to recognise an MP3.
 const AUDIO: u64 = 128 * 1024;
 
-/// Run `f` on `path`, or on a copy of its tag with readable dates if needed.
+/// Run `f`, which reads tags or covers, on `path`, or on a copy of its tag with readable dates if needed.
 pub fn reading<T>(path: &str, f: impl Fn(&str) -> Result<T, String>) -> Result<T, String> {
-    let copy = || -> std::io::Result<Option<tempfile::NamedTempFile>> {
-        let Some((old, tag)) = fixed(Path::new(path))? else { return Ok(None) };
-        let mut tmp = tempfile::Builder::new().prefix("tagsmith").suffix(".mp3").tempfile()?;
+    // Opened once for everything: that is slow on Android.
+    let mut file = match storage::open(Path::new(path)) {
+        Ok(f) => f,
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut copy = || -> std::io::Result<Option<tempfile::NamedTempFile>> {
+        let Some((old, tag)) = fixed(Path::new(path), &mut file)? else { return Ok(None) };
+        let mut tmp = crate::storage::temp_file(&tempfile::env::temp_dir(), ".mp3")?;
         tmp.write_all(&tag)?;
-        let mut file = File::open(path)?;
         file.seek(SeekFrom::Start(old))?;
-        std::io::copy(&mut file.take(AUDIO), &mut tmp)?;
+        std::io::copy(&mut (&mut file).take(AUDIO), &mut tmp)?;
         Ok(Some(tmp))
     };
     match copy() {
         Ok(Some(tmp)) => f(tmp.path().to_str().ok_or("The temporary folder's name isn't valid text.")?),
-        Ok(None) => f(path),
+        Ok(None) => storage::with_tags(path, &mut file, f),
         Err(e) => Err(format!("Can't read the file's date: {e}")),
     }
 }
@@ -38,32 +43,25 @@ pub fn reading<T>(path: &str, f: impl Fn(&str) -> Result<T, String>) -> Result<T
 /// Make the dates readable in the file itself. The audio isn't touched.
 pub fn repair(path: &Path) -> Result<(), String> {
     let run = || -> std::io::Result<()> {
-        let Some((old, tag)) = fixed(path)? else { return Ok(()) };
+        let Some((old, tag)) = fixed(path, &mut storage::open(path)?)? else { return Ok(()) };
         if tag.len() as u64 == old {
-            return File::options().write(true).open(path)?.write_all(&tag);
+            return storage::open_to_write(path)?.write_all(&tag);
         }
         // The tag has to grow: write a new file next to it, then swap.
-        let mut tmp = tempfile::Builder::new().prefix(".tagsmith").tempfile_in(path.parent().unwrap_or(Path::new(".")))?;
-        tmp.write_all(&tag)?;
-        let mut file = File::open(path)?;
-        file.seek(SeekFrom::Start(old))?;
-        std::io::copy(&mut file, &mut tmp)?;
-        tmp.as_file().set_permissions(file.metadata()?.permissions())?;
-        tmp.as_file().sync_all()?;
-        drop(file);
-        tmp.persist(path)?;
-        Ok(())
+        let mut new = Beside::new(path, ".tagsmith")?;
+        new.file().write_all(&tag)?;
+        storage::copy_from(&mut storage::open(path)?, old, new.file())?;
+        new.replace(path)
     };
     run().map_err(|e| format!("Can't correct the file's date: {e}"))
 }
 
 /// If the file's ID3v2.3 / 2.4 tag has dates the library can't handle: the
 /// tag's length, and the whole tag rewritten.
-fn fixed(path: &Path) -> std::io::Result<Option<(u64, Vec<u8>)>> {
+fn fixed(path: &Path, f: &mut File) -> std::io::Result<Option<(u64, Vec<u8>)>> {
     if ext(path) != "mp3" {
         return Ok(None);
     }
-    let mut f = File::open(path)?;
     let mut head = [0; 10];
     if f.read_exact(&mut head).is_err() || &head[..3] != b"ID3" {
         return Ok(None);
@@ -173,7 +171,7 @@ fn decode(body: &[u8]) -> Option<(String, bool)> {
             let little = *enc == 1 && text.starts_with(&[0xff, 0xfe]);
             let text = if *enc == 1 { text.get(2..)? } else { text };
             let unit = |c: &[u8]| if little { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) };
-            text.chunks_exact(2).map(unit).collect()
+            text.as_chunks::<2>().0.iter().map(|c| unit(c)).collect()
         }
         _ => return None,
     };
@@ -194,7 +192,7 @@ fn well_formed(s: &str) -> bool {
 fn correct(s: &str) -> Option<String> {
     let s = s.trim();
     let in_range = |r: std::ops::Range<usize>, max: u8| {
-        s.get(r).map_or(true, |p| p.parse::<u8>().is_ok_and(|n| (1..=max).contains(&n)))
+        s.get(r).is_none_or(|p| p.parse::<u8>().is_ok_and(|n| (1..=max).contains(&n)))
     };
     if well_formed(s) && in_range(5..7, 12) && in_range(8..10, 31) {
         return Some(s.to_string());
