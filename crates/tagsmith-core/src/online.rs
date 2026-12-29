@@ -127,6 +127,9 @@ pub struct Ask {
     pub mode: Mode,
     pub title: String,
     pub by: String,
+    /// Music and books: the year in the tags, to put that release first.
+    /// (A video's year is `by`.)
+    pub year: String,
     pub language: Language,
     /// The user's own key for TMDB; empty without one.
     pub key: String,
@@ -212,6 +215,15 @@ pub fn suggest(m: Mode, e: &Entry) -> (String, String) {
     }
 }
 
+/// The year to search with, from a file's tags: music and books only (a
+/// video's year is in `suggest`'s second field).
+pub fn year_of(m: Mode, e: &Entry) -> String {
+    match (m, e.tags.year) {
+        (Mode::Video, _) | (_, None) => String::new(),
+        (_, Some(y)) => y.to_string(),
+    }
+}
+
 /// "S01E02".
 fn is_episode(word: &str) -> bool {
     let l = word.to_lowercase();
@@ -273,13 +285,13 @@ fn imdb_sources(a: &Ask) -> Vec<Source> {
 /// doesn't stop the search. Answers are remembered while the app runs.
 pub fn search(a: &Ask) -> Answer {
     static KNOWN: Mutex<Option<HashMap<Ask, Answer>>> = Mutex::new(None);
-    let a = Ask { title: a.title.trim().into(), by: a.by.trim().into(), ..a.clone() };
+    let a = Ask { title: a.title.trim().into(), by: a.by.trim().into(), year: a.year.trim().into(), ..a.clone() };
     if a.title.is_empty() {
         return Answer::default();
     }
     // The number says which one it is, so nothing else counts.
     let (a, by_number) = match imdb(&a.title).filter(|_| a.mode == Mode::Video) {
-        Some(id) => (Ask { title: id, by: String::new(), language: Language::Any, ..a }, true),
+        Some(id) => (Ask { title: id, by: String::new(), year: String::new(), language: Language::Any, ..a }, true),
         None => (a, false),
     };
     let lock = || KNOWN.lock().unwrap_or_else(|e| e.into_inner());
@@ -324,7 +336,7 @@ fn search_in(sources: &[Source], a: &Ask) -> Answer {
     }
     Answer {
         more: !number && (asked < sources.len() || found.len() < before),
-        found: ranked(found, &a.title),
+        found: ranked(found, &a.title, &a.year),
         problem: (!failed.is_empty()).then(|| failed.join("; ")),
     }
 }
@@ -340,8 +352,15 @@ fn enough(found: &[Found], title: &str) -> bool {
     found.iter().any(|f| bare(&f.title) == want)
 }
 
-/// The titles closest to the search first; the same picture once.
-fn ranked(mut found: Vec<Found>, title: &str) -> Vec<Found> {
+/// Whether `f` says it is from `year` (in its details or its "by").
+fn from_year(f: &Found, year: &str) -> bool {
+    let words = format!("{} {}", f.info, f.by);
+    words.split(|c: char| !c.is_ascii_digit()).any(|w| w == year)
+}
+
+/// The titles closest to the search first, of those the ones from `year`
+/// first; the same picture once.
+fn ranked(mut found: Vec<Found>, title: &str, year: &str) -> Vec<Found> {
     let mut seen = HashSet::new();
     found.retain(|f| seen.insert(f.full.clone()));
     let words = |s: &str| -> HashSet<String> {
@@ -351,7 +370,8 @@ fn ranked(mut found: Vec<Found>, title: &str) -> Vec<Found> {
     found.sort_by_cached_key(|f| {
         let have = words(&f.title);
         let hits = want.intersection(&have).count();
-        (bare(&f.title) != plain(&title.to_lowercase()), std::cmp::Reverse(hits), have.len() - hits)
+        let other_year = !year.is_empty() && !from_year(f, year);
+        (bare(&f.title) != plain(&title.to_lowercase()), other_year, std::cmp::Reverse(hits), have.len() - hits)
     });
     found.truncate(40);
     found
@@ -914,7 +934,7 @@ mod tests {
     #[test]
     fn best_title_first_and_each_picture_once() {
         let f = |t: &str, u: &str| Found { title: t.into(), by: String::new(), source: "x", full: u.into(), ..Default::default() };
-        let r = ranked(vec![f("Roja Remix Hits", "1"), f("Other", "2"), f("Roja", "3"), f("Roja", "3")], "Roja");
+        let r = ranked(vec![f("Roja Remix Hits", "1"), f("Other", "2"), f("Roja", "3"), f("Roja", "3")], "Roja", "");
         assert_eq!(r.iter().map(|f| f.full.as_str()).collect::<Vec<_>>(), ["3", "1", "2"]);
     }
 
@@ -1016,7 +1036,7 @@ mod tests {
     }
 
     fn ask(mode: Mode, title: &str, by: &str, language: Language) -> Ask {
-        Ask { mode, title: title.into(), by: by.into(), language, key: String::new(), all: false }
+        Ask { mode, title: title.into(), by: by.into(), year: String::new(), language, key: String::new(), all: false }
     }
 
     #[test]
@@ -1039,6 +1059,17 @@ mod tests {
         assert_eq!((r.found.len(), r.more), (1, false));
         let r = search_in(&[("A", down)], &a);
         assert!(r.found.is_empty() && r.problem.is_some());
+    }
+
+    #[test]
+    fn the_year_in_the_tags_comes_first() {
+        let f = |title: &str, info: &str, u: &str| Found { title: title.into(), info: info.into(), source: "x", full: u.into(), ..Default::default() };
+        let all = || vec![f("Roja", "2004 · 6 songs", "1"), f("Roja", "1992 · 6 songs", "2"), f("Roja Remix", "1992", "3"), f("Roja", "", "4")];
+        let order = |year: &str| ranked(all(), "Roja", year).into_iter().map(|f| f.full).collect::<Vec<_>>();
+        // The right name first, then the right year; nothing is left out.
+        assert_eq!(order("1992"), ["2", "1", "4", "3"]);
+        assert_eq!(order(""), ["1", "2", "4", "3"]);
+        assert_eq!(order("1999"), ["1", "2", "4", "3"]);
     }
 
     #[test]

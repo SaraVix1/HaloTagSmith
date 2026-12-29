@@ -105,6 +105,7 @@ pub enum Message {
     Copied(Option<String>),
     OnlineTitle(String),
     OnlineBy(String),
+    OnlineYear(String),
     OnlineSearch,
     /// Ask the sources left out as well.
     OnlineMore,
@@ -225,6 +226,8 @@ pub struct Online {
     pub link: bool,
     pub title: String,
     pub by: String,
+    /// Music and books (a video's year is `by`).
+    pub year: String,
     /// `None` = searching.
     pub found: Option<Vec<Choice>>,
     /// The confirmed one, and its pictures as they come in (`Some(None)` =
@@ -852,7 +855,8 @@ impl App {
             Message::OpenOnline => {
                 let Some(first) = self.editor.targets().next() else { return Task::none() };
                 let (title, by) = online::suggest(self.editor.mode, first);
-                self.online = Some(Online { title, by, ..Default::default() });
+                let year = online::year_of(self.editor.mode, first);
+                self.online = Some(Online { title, by, year, ..Default::default() });
                 return self.search_online(false);
             }
             Message::OpenLink => {
@@ -872,6 +876,11 @@ impl App {
             Message::OnlineBy(s) => {
                 if let Some(o) = &mut self.online {
                     o.by = s;
+                }
+            }
+            Message::OnlineYear(s) => {
+                if let Some(o) = &mut self.online {
+                    o.year = s.chars().filter(char::is_ascii_digit).take(4).collect();
                 }
             }
             Message::OnlineSearch => return self.search_online(false),
@@ -1343,7 +1352,7 @@ impl App {
         self.searches += 1;
         let n = self.searches;
         (o.search, o.found, o.error, o.picking, o.chosen) = (n, None, None, None, None);
-        let (title, by) = (o.title.trim().to_string(), o.by.clone());
+        let (title, by, year) = (o.title.trim().to_string(), o.by.clone(), o.year.clone());
         let number = mode == Mode::Video && online::imdb(&title).is_some();
         // (Also from the dialog for links: its pictures are shown to choose from.)
         o.link &= !number;
@@ -1357,7 +1366,7 @@ impl App {
             o.error = Some("This isn't a link. It starts with https://".into());
             return Task::none();
         }
-        let ask = Ask { mode, title, by, language, key, all };
+        let ask = Ask { mode, title, by, year, language, key, all };
         Task::perform(blocking(move || online::search(&ask)), move |r| {
             Message::OnlineFound(n, r.unwrap_or_else(|e| Answer { problem: Some(e), ..Default::default() }))
         })

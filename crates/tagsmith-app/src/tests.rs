@@ -796,3 +796,18 @@ fn settings_change_what_tagsmith_does() {
     let again = App::new(Settings { tidy_names: false, ..Settings::default() });
     assert!(!again.editor.tidy_names);
 }
+
+#[test]
+fn the_cover_search_has_the_year_of_the_tags() {
+    let mut r = Run::new();
+    wav(&r.path("y.wav"), vec![(Field::Album, text("Roja")), (Field::Year, Value::Number(Some(1992)))]);
+    r.send(Message::FolderChanged);
+    r.select(&["y.wav"]);
+    r.send(Message::OpenOnline);
+    assert_eq!(r.app.online.as_ref().map(|o| (o.title.as_str(), o.year.as_str())), Some(("Roja", "1992")));
+    // Only digits, four at most; empty is any year.
+    r.send(Message::OnlineYear("19a925".into()));
+    assert_eq!(r.app.online.as_ref().unwrap().year, "1992");
+    r.send(Message::OnlineYear(String::new()));
+    assert_eq!(r.app.online.as_ref().unwrap().year, "");
+}

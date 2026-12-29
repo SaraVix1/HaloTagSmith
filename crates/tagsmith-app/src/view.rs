@@ -1516,10 +1516,16 @@ fn online_dialog<'a>(app: &'a App, o: &'a Online) -> El<'a> {
     let by = input("", &o.by, false).on_input(Message::OnlineBy).on_submit(Message::OnlineSearch);
     let what = if app.editor.mode == Mode::Video { "Movie or show" } else { app.editor.mode.label(Field::Album) };
     let go = label_button(Some(Icon::Search), "Search").style(theme::btn_primary);
-    let search = row![
+    let mut search = row![
         labelled(what, title.into(), Length::FillPortion(3)),
         labelled(online::by_label(app.editor.mode), by.into(), Length::FillPortion(2)),
-        labelled(
+    ];
+    if app.editor.mode != Mode::Video {
+        let year = input("Any", &o.year, false).on_input(Message::OnlineYear).on_submit(Message::OnlineSearch);
+        search = search.push(labelled("Year", year.into(), Length::Fixed(70.0)));
+    }
+    let search = search
+        .push(labelled(
             "Language",
             pick_list(online::Language::ALL, Some(app.settings.cover_language), Message::OnlineLanguage)
                 .text_size(13)
@@ -1529,11 +1535,10 @@ fn online_dialog<'a>(app: &'a App, o: &'a Online) -> El<'a> {
                 .menu_style(theme::pick_menu)
                 .into(),
             Length::Fixed(140.0),
-        ),
-        go.on_press_maybe((!o.title.trim().is_empty()).then_some(Message::OnlineSearch)),
-    ]
-    .spacing(10)
-    .align_y(Alignment::End);
+        ))
+        .push(go.on_press_maybe((!o.title.trim().is_empty()).then_some(Message::OnlineSearch)))
+        .spacing(10)
+        .align_y(Alignment::End);
 
     let results: El = match &o.found {
         None => center(muted("Searching…")).into(),
