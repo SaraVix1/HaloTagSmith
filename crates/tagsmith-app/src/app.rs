@@ -192,6 +192,9 @@ pub enum Message {
     Stay,
 
     ToggleTheme,
+    /// The Settings page.
+    ShowSettings(bool),
+    Setting(Opt),
     CloseNote,
     CloseFailed,
     Modifiers(Modifiers),
@@ -298,6 +301,24 @@ pub struct Cropping {
     pub error: Option<String>,
 }
 
+/// A change on the Settings page.
+#[derive(Debug, Clone)]
+pub enum Opt {
+    /// This character separates names, or doesn't.
+    SplitAt(char, bool),
+    /// Written between names.
+    Separator(String),
+    TidyNames(bool),
+    NameHints(bool),
+    Suggestions(bool),
+    Mend(bool),
+    /// The TMDB key field.
+    KeyTyped(String),
+    /// Empty the list of folders opened for a type of files.
+    ForgetAll(Mode),
+    Reset,
+}
+
 /// Columns can't get narrower than this (pixels).
 const MIN_COLUMN: f32 = 36.0;
 
@@ -309,6 +330,9 @@ pub struct App {
     /// Opened without a type: choose it by the files.
     guess: bool,
     pub folders_open: bool,
+    pub settings_open: bool,
+    /// What is typed in Settings' TMDB key field.
+    pub key_typed: String,
     pub editor: Editor,
     pub modifiers: Modifiers,
 
@@ -372,15 +396,33 @@ fn load_thumbs(n: u64, c: usize, first: usize, pictures: &[Found]) -> Task<Messa
 
 impl App {
     pub fn new(settings: Settings) -> App {
-        theme::set_dark(!settings.light);
+        let mut app = App::with(settings);
+        app.use_settings();
+        app
+    }
+
+    /// Make every part follow `settings`.
+    fn use_settings(&mut self) {
+        let s = &self.settings;
+        theme::set_dark(!s.light);
+        self.player.set_volume(s.volume.unwrap_or(1.0));
+        tagsmith_core::names::set_style(s.style());
+        self.editor.tidy_names = s.tidy_names;
+        if !s.name_hints {
+            self.matches = None;
+        }
+    }
+
+    fn with(settings: Settings) -> App {
         let player = Player::default();
-        player.set_volume(settings.volume.unwrap_or(1.0));
         App {
             settings,
             folder: None,
             picked: None,
             guess: false,
             folders_open: false,
+            settings_open: false,
+            key_typed: String::new(),
             editor: Editor::default(),
             modifiers: Modifiers::default(),
             names_offset: 0.0,
@@ -921,6 +963,7 @@ impl App {
             Message::SaveKey(k) => {
                 self.settings.tmdb_key = k.trim().to_string();
                 settings::save(&self.settings);
+                self.key_typed.clear();
                 if let Some(o) = &mut self.online {
                     o.key.clear();
                 }
@@ -1058,6 +1101,7 @@ impl App {
                 self.renaming = None;
                 // One thing at a time: the page is under the dialogs.
                 self.names.open &= self.folders_open;
+                self.settings_open &= self.folders_open;
                 self.folders_open = false;
             }
 
@@ -1075,6 +1119,7 @@ impl App {
             // ── Known names ──
             Message::ShowNames(on) => {
                 self.names.open = on;
+                self.settings_open &= !on;
                 self.folders_open = false;
                 if on && self.folder.is_some() && self.names.mode != self.editor.mode {
                     return self.update(Message::NamesOf(self.editor.mode));
@@ -1221,6 +1266,42 @@ impl App {
                 theme::set_dark(!self.settings.light);
                 settings::save(&self.settings);
             }
+            Message::ShowSettings(on) => {
+                self.settings_open = on;
+                if on {
+                    (self.names.open, self.folders_open) = (false, false);
+                }
+            }
+            Message::Setting(o) => {
+                let s = &mut self.settings;
+                match o {
+                    Opt::SplitAt(c, on) => {
+                        s.split_at.retain(|x| x != c);
+                        if on {
+                            s.split_at.push(c);
+                        }
+                    }
+                    Opt::Separator(sep) => s.name_separator = sep,
+                    Opt::TidyNames(on) => s.tidy_names = on,
+                    Opt::NameHints(on) => s.name_hints = on,
+                    Opt::Suggestions(on) => s.show_suggestions = on,
+                    Opt::Mend(on) => s.mend = on,
+                    Opt::KeyTyped(k) => {
+                        self.key_typed = k;
+                        return Task::none();
+                    }
+                    Opt::ForgetAll(m) => {
+                        for f in s.folders(m).clone() {
+                            s.forget(m, &f);
+                        }
+                    }
+                    Opt::Reset => s.reset(),
+                }
+                self.use_settings();
+                settings::save(&self.settings);
+                // What the form shows follows the new names style.
+                return self.refresh();
+            }
             Message::CloseNote => self.note = None,
             Message::CloseFailed => self.failed.clear(),
             Message::CloseWindow => {
@@ -1329,7 +1410,7 @@ impl App {
         let label = if matches!(written, Written::Undo(..)) { "Restoring" } else { "Saving" };
         self.job = Some(Job { label, quiet: false, progress: progress.clone() });
         let video = if self.settings.video_direct { SaveMode::Direct } else { SaveMode::Copy };
-        let saving = Saving { covers: self.covers.clone(), journals: self.journals.clone(), video };
+        let saving = Saving { covers: self.covers.clone(), journals: self.journals.clone(), video, mend: self.settings.mend };
         let paths: Vec<PathBuf> = changes.iter().map(|c| c.path.clone()).collect();
         let now = self.player.now();
         let held = now.path.filter(|p| paths.contains(p));
@@ -1368,6 +1449,9 @@ impl App {
     /// Suggestions for the selected files, without those for what is edited;
     /// those for track names as the form stands.
     pub fn suggestions(&self) -> Vec<Suggestion> {
+        if !self.settings.show_suggestions {
+            return Vec::new();
+        }
         let fields = self.suggestions.iter().filter(|s| !self.editor.is_edited(s.field)).cloned();
         fields.chain(self.editor.track_suggestions(&self.known)).collect()
     }
@@ -1404,7 +1488,7 @@ impl App {
 
     fn match_names(&mut self, t: Typing) {
         let (f, text) = self.typed(t);
-        let found = self.known.matches(self.editor.mode, f, text);
+        let found = if self.settings.name_hints { self.known.matches(self.editor.mode, f, text) } else { Vec::new() };
         self.matches = (!found.is_empty()).then_some((t, found));
     }
 

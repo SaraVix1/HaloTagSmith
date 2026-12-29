@@ -92,6 +92,8 @@ pub struct Editor {
     pub file_edit: Option<String>,
     /// The old title in the other track names changes with the title.
     pub tracks_follow: bool,
+    /// A saved file's other name fields are written in the names style too.
+    pub tidy_names: bool,
 
     pub undo: Vec<(String, Vec<Change>)>,
 }
@@ -124,6 +126,7 @@ impl Default for Editor {
             track_edits: BTreeMap::new(),
             file_edit: None,
             tracks_follow: true,
+            tidy_names: true,
             undo: Vec::new(),
         }
     }
@@ -544,7 +547,7 @@ impl Editor {
                 _ => None,
             };
             // A file being saved gets its other names written with "; " too.
-            if !fields.is_empty() && self.mode != Mode::Video {
+            if self.tidy_names && !fields.is_empty() && self.mode != Mode::Video {
                 for f in Field::ALL.into_iter().filter(|f| f.kind() == halo_tags::Kind::List) {
                     if let Value::List(l) = e.tags.get(f) {
                         let tidy = names::tidy(&l);

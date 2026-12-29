@@ -9,7 +9,7 @@ use crate::online::Language;
 
 const HISTORY: usize = 50;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub light: bool,
@@ -29,6 +29,42 @@ pub struct Settings {
     pub cover_language: Language,
     /// Of the player, 0 to 1; none = full.
     pub volume: Option<f32>,
+    /// The characters that separate names inside a value.
+    pub split_at: String,
+    /// What is written between names when saving.
+    pub name_separator: String,
+    /// A saved file's other name fields are written with `name_separator` too.
+    pub tidy_names: bool,
+    /// Names known from other files are offered while typing.
+    pub name_hints: bool,
+    /// Tags that look wrong are pointed out above the form.
+    pub show_suggestions: bool,
+    /// Files other programs left damaged are mended while saving.
+    pub mend: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            light: false,
+            music_folders: Vec::new(),
+            book_folders: Vec::new(),
+            video_folders: Vec::new(),
+            music_columns: Vec::new(),
+            book_columns: Vec::new(),
+            video_columns: Vec::new(),
+            video_direct: false,
+            tmdb_key: String::new(),
+            cover_language: Language::default(),
+            volume: None,
+            split_at: crate::names::DELIMITERS.iter().collect(),
+            name_separator: crate::names::SEPARATOR.to_string(),
+            tidy_names: true,
+            name_hints: true,
+            show_suggestions: true,
+            mend: true,
+        }
+    }
 }
 
 impl Settings {
@@ -39,6 +75,27 @@ impl Settings {
 
     pub fn to_text(&self) -> String {
         serde_json::to_string_pretty(self).unwrap_or_default()
+    }
+
+    /// Every option as it first was; the folders opened, column widths and
+    /// TMDB key stay.
+    pub fn reset(&mut self) {
+        let keep = std::mem::take(self);
+        *self = Settings {
+            music_folders: keep.music_folders,
+            book_folders: keep.book_folders,
+            video_folders: keep.video_folders,
+            music_columns: keep.music_columns,
+            book_columns: keep.book_columns,
+            video_columns: keep.video_columns,
+            tmdb_key: keep.tmdb_key,
+            ..Settings::default()
+        };
+    }
+
+    /// How names are split and joined, as these settings say.
+    pub fn style(&self) -> crate::names::Style {
+        crate::names::Style::new(&self.split_at, &self.name_separator)
     }
 
     pub fn folders(&self, m: Mode) -> &Vec<PathBuf> {

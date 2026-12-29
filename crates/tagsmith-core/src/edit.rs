@@ -31,11 +31,13 @@ pub struct Saving {
     /// See [`video::recover`].
     pub journals: PathBuf,
     pub video: SaveMode,
+    /// Mend files other programs left damaged (see `mend`) before writing.
+    pub mend: bool,
 }
 
 impl Saving {
     pub fn within(dir: &Path) -> Saving {
-        Saving { covers: dir.join("covers"), journals: dir.join("journals"), video: SaveMode::Copy }
+        Saving { covers: dir.join("covers"), journals: dir.join("journals"), video: SaveMode::Copy, mend: true }
     }
 }
 
@@ -130,7 +132,7 @@ pub fn apply(changes: &[Change], saving: &Saving, progress: &Progress) -> Outcom
     for c in changes {
         let done = match video::is_video(&c.path) {
             true => apply_video(c, saving, progress),
-            false => apply_one(c, &saving.covers),
+            false => apply_one(c, &saving.covers, saving.mend),
         };
         match done {
             Ok(old) => {
@@ -169,7 +171,7 @@ pub fn apply(changes: &[Change], saving: &Saving, progress: &Progress) -> Outcom
 }
 
 /// Returns the old values, or `None` when the file already has the new ones.
-fn apply_one(c: &Change, covers: &Path) -> Result<Option<Change>, String> {
+fn apply_one(c: &Change, covers: &Path, mend: bool) -> Result<Option<Change>, String> {
     let path = c.path.to_str().ok_or("The file name isn't valid text.")?;
     // Checked before anything is written, so a file is never half saved.
     for (f, v) in &c.fields {
@@ -200,7 +202,7 @@ fn apply_one(c: &Change, covers: &Path) -> Result<Option<Change>, String> {
     }
     // More tags after the first: the repair blanks them, so all that is shown
     // goes into the one left.
-    if crate::mend::later_tags(&c.path).map_err(|e| e.to_string())? {
+    if mend && crate::mend::later_tags(&c.path).map_err(|e| e.to_string())? {
         let rest: Vec<Field> = Field::ALL.into_iter().filter(|f| supports(&c.path, *f) && !new.iter().any(|(n, _)| n == f)).collect();
         for f in rest {
             let v = match f {
@@ -212,7 +214,9 @@ fn apply_one(c: &Change, covers: &Path) -> Result<Option<Change>, String> {
             }
         }
     }
-    crate::mend::repair(&c.path)?;
+    if mend {
+        crate::mend::repair(&c.path)?;
+    }
     dates::repair(&c.path)?;
     halo_tags::write(path, &new)?;
     Ok(Some(Change { path: c.path.clone(), fields: old, ..Default::default() }))

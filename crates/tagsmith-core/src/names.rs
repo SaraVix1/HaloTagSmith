@@ -5,14 +5,81 @@ use std::collections::BTreeSet;
 
 use halo_tags::{Field, Kind, Tags, Value};
 
-/// What separates names inside one value. Halo's default (`scan.delimiters`),
-/// so both apps see the same artists, composers and genres.
+/// What separates names inside one value by default. Halo's default
+/// (`scan.delimiters`), so both apps see the same artists, composers and genres.
 pub const DELIMITERS: [char; 5] = [',', ';', '|', ':', '&'];
+
+/// How names are separated in values, and joined when saving: the user's
+/// choice in Settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Style {
+    split_at: Vec<char>,
+    joiner: String,
+}
+
+impl Default for Style {
+    fn default() -> Style {
+        Style { split_at: DELIMITERS.to_vec(), joiner: SEPARATOR.to_string() }
+    }
+}
+
+impl Style {
+    /// `split_at`'s characters split names (";" always does: it is how the
+    /// form shows them); `joiner` goes between them, "; " when it is blank.
+    pub fn new(split_at: &str, joiner: &str) -> Style {
+        let mut chars: Vec<char> = split_at.chars().filter(|c| !c.is_whitespace()).collect();
+        if !chars.contains(&';') {
+            chars.push(';');
+        }
+        chars.dedup();
+        let joiner = if joiner.trim().is_empty() { SEPARATOR.to_string() } else { joiner.to_string() };
+        Style { split_at: chars, joiner }
+    }
+
+    pub fn splits(&self, c: char) -> bool {
+        self.split_at.contains(&c)
+    }
+
+    pub fn names(&self, values: &[String]) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for name in values.iter().flat_map(|v| v.split(|c| self.splits(c))).map(str::trim) {
+            if !name.is_empty() && !out.iter().any(|n| n == name) {
+                out.push(name.to_string());
+            }
+        }
+        out
+    }
+
+    pub fn tidy(&self, items: &[String]) -> Vec<String> {
+        let names = self.names(items);
+        if names.is_empty() { Vec::new() } else { vec![names.join(&self.joiner)] }
+    }
+}
+
+static STYLE: std::sync::RwLock<Option<Style>> = std::sync::RwLock::new(None);
+
+/// Use `s` from now on, in every part of Tagsmith.
+pub fn set_style(s: Style) {
+    *STYLE.write().unwrap_or_else(|e| e.into_inner()) = Some(s);
+}
+
+/// The style in use.
+pub fn style() -> Style {
+    STYLE.read().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default()
+}
+
+/// Whether `c` separates names.
+pub fn splits(c: char) -> bool {
+    match &*STYLE.read().unwrap_or_else(|e| e.into_inner()) {
+        Some(s) => s.splits(c),
+        None => DELIMITERS.contains(&c),
+    }
+}
 
 /// The names in `values`, in order, without repeats.
 pub fn split(values: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for name in values.iter().flat_map(|v| v.split(DELIMITERS)).map(str::trim) {
+    for name in values.iter().flat_map(|v| v.split(splits)).map(str::trim) {
         if !name.is_empty() && !out.iter().any(|n| n == name) {
             out.push(name.to_string());
         }
@@ -60,7 +127,7 @@ fn rename_item(item: &str, from: &BTreeSet<String>, to: &str, seen: &mut bool) -
     let mut sep = String::new();
     let mut kept = 0;
     loop {
-        let end = rest.find(DELIMITERS);
+        let end = rest.find(splits);
         let part = &rest[..end.unwrap_or(rest.len())];
         let name = part.trim();
         let hit = from.contains(name) || name == to;
@@ -153,15 +220,14 @@ fn distance(a: &[char], b: &[char]) -> usize {
     prev[b.len()]
 }
 
-/// How names are written: one value, "; " between names, the separator most
-/// players (Android ones too) split on.
+/// How names are written by default: one value, "; " between names, the
+/// separator most players (Android ones too) split on.
 pub const SEPARATOR: &str = "; ";
 
-/// `items` as they are saved: every name (split at any of `DELIMITERS`) in one
-/// value, joined with `SEPARATOR`.
+/// `items` as they are saved: every name in one value, joined as the style
+/// in use says.
 pub fn tidy(items: &[String]) -> Vec<String> {
-    let names = split(items);
-    if names.is_empty() { Vec::new() } else { vec![names.join(SEPARATOR)] }
+    style().tidy(items)
 }
 
 /// The text shown for a value in a form: names joined with "; ".
@@ -169,7 +235,7 @@ pub fn to_text(v: &Value) -> String {
     match v {
         Value::Text(t) => t.clone().unwrap_or_default(),
         Value::Number(n) => n.map(|n| n.to_string()).unwrap_or_default(),
-        Value::List(l) => split(l).join(SEPARATOR),
+        Value::List(l) => split(l).join(&style().joiner),
         Value::Pictures(_) => String::new(),
     }
 }
@@ -294,6 +360,16 @@ mod tests {
         assert!(!alike("Deva", "Devi"));
         assert!(!alike("Greatest Hits Vol 1", "Greatest Hits Vol 2"));
         assert!(!alike("Harris Jayaraj", "Vidyasagar"));
+    }
+
+    #[test]
+    fn the_style_says_how_names_are_split_and_joined() {
+        let s = Style::new(",&", ";");
+        assert_eq!(s.tidy(&["Earth | Wind & Fire, Deva; Mano".into()]), vec!["Earth | Wind;Fire;Deva;Mano".to_string()]);
+        // ";" always splits; a blank joiner is "; ".
+        assert_eq!(Style::new("", " ").tidy(&["A; B, C".into()]), vec!["A; B, C".to_string()]);
+        assert_eq!(Style::new("", " "), Style { split_at: vec![';'], joiner: "; ".into() });
+        assert_eq!(Style::default().names(&["A | B".into()]), ["A", "B"]);
     }
 
     #[test]

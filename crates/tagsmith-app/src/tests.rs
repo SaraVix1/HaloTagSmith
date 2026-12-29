@@ -13,7 +13,7 @@ use tagsmith_core::online::{Answer, Found, Spelling};
 use tagsmith_core::settings::Settings;
 use tagsmith_core::{Field, Value};
 
-use crate::app::{App, Message, Typing};
+use crate::app::{App, Message, Opt, Typing};
 use crate::form::columns;
 
 fn wav(path: &Path, fields: Vec<(Field, Value)>) {
@@ -749,4 +749,50 @@ fn the_volume_is_kept() {
     // The next start has it.
     let again = App::new(Settings { volume: Some(0.3), ..Settings::default() });
     assert_eq!(again.player.volume(), 0.3);
+}
+
+#[test]
+fn settings_change_what_tagsmith_does() {
+    let mut r = Run::new();
+    r.send(Message::ShowSettings(true));
+    assert!(r.app.settings_open);
+    r.send(Message::ShowNames(true));
+    assert!(!r.app.settings_open && r.app.names.open, "one page at a time");
+    r.send(Message::ShowSettings(true));
+    assert!(r.app.settings_open && !r.app.names.open);
+    r.send(Message::Escape);
+    assert!(!r.app.settings_open);
+
+    // A saved file's other names are tidied only when asked.
+    r.select(&["b.wav"]);
+    r.send(Message::Edit(Field::Title, "New".into()));
+    let fields = |r: &Run| r.app.editor.changes().unwrap()[0].fields.iter().map(|(f, _)| *f).collect::<Vec<_>>();
+    assert_eq!(fields(&r), [Field::Title, Field::Composers]);
+    r.send(Message::Setting(Opt::TidyNames(false)));
+    assert_eq!(fields(&r), [Field::Title]);
+
+    // No names offered while typing.
+    r.send(Message::Setting(Opt::NameHints(false)));
+    r.send(Message::Edit(Field::Composers, "ilai".into()));
+    assert!(r.app.matches.is_none());
+
+    r.send(Message::Setting(Opt::Suggestions(false)));
+    r.send(Message::Setting(Opt::Mend(false)));
+    r.send(Message::Setting(Opt::ForgetAll(Mode::Music)));
+    assert!(r.app.settings.folders(Mode::Music).is_empty());
+    let s = &r.app.settings;
+    assert!(!s.show_suggestions && !s.mend && !s.name_hints && !s.tidy_names);
+
+    // Reset: every option as it first was; the folders and key stay.
+    r.app.settings.tmdb_key = "k".into();
+    r.app.settings.opened(Mode::Books, Path::new("/books"));
+    r.send(Message::Setting(Opt::Reset));
+    let s = &r.app.settings;
+    assert!(s.show_suggestions && s.mend && s.name_hints && s.tidy_names && r.app.editor.tidy_names);
+    assert_eq!((s.tmdb_key.as_str(), s.folders(Mode::Books).len()), ("k", 1));
+    assert_eq!((s.split_at.as_str(), s.name_separator.as_str()), (",;|:&", "; "));
+
+    // The next start follows the settings saved.
+    let again = App::new(Settings { tidy_names: false, ..Settings::default() });
+    assert!(!again.editor.tidy_names);
 }

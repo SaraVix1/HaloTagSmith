@@ -86,7 +86,7 @@ impl Known {
         const SHOWN: usize = 6;
         let (before, typed) = last_name(f, typed);
         // Not one typed already.
-        let earlier: Vec<String> = before.split(names::DELIMITERS).map(names::key).collect();
+        let earlier: Vec<String> = before.split(names::splits).map(names::key).collect();
         let want = names::key(typed);
         if want.is_empty() {
             return Vec::new();
@@ -183,7 +183,7 @@ impl Known {
 /// ",", ";", "&" or other separator, in fields of several names.
 fn last_name(f: Field, text: &str) -> (&str, &str) {
     let several = f.kind() == Kind::List || PEOPLE.contains(&f);
-    match text.rfind(names::DELIMITERS).filter(|_| several) {
+    match text.rfind(names::splits).filter(|_| several) {
         Some(i) => (&text[..=i], text[i + 1..].trim()),
         None => ("", text.trim()),
     }

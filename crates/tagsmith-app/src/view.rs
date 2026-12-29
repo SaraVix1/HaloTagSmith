@@ -17,7 +17,7 @@ use tagsmith_core::rename::Renaming;
 use tagsmith_core::video::{size, TrackKind};
 use tagsmith_core::{names, Field, Kind};
 
-use crate::app::{folder_name, App, Cropping, Message, Online, Typing};
+use crate::app::{folder_name, App, Cropping, Message, Online, Opt, Typing};
 use crate::crop;
 use crate::form::{columns, filters, FieldChoice};
 use crate::icons::{icon, Icon};
@@ -37,6 +37,7 @@ type El<'a> = Element<'a, Message>;
 
 pub fn view(app: &App) -> El<'_> {
     let page = match (&app.folder, &app.job) {
+        _ if app.settings_open => settings_page(app),
         _ if app.names.open => names_page(app),
         (None, _) => start(app),
         (Some(_), Some(j)) if app.editor.entries.is_empty() && !j.quiet => center(muted("Reading tags…")).into(),
@@ -171,6 +172,12 @@ fn top_bar(app: &App) -> El<'_> {
     bar = bar.push(tip(names.on_press(Message::ShowNames(!app.names.open)), "Names of all folders, and their spelling", tooltip::Position::Bottom));
     let (i, tip) = if app.settings.light { (Icon::Moon, "Dark theme") } else { (Icon::Sun, "Light theme") };
     bar = bar.push(icon_button(i, tip, Message::ToggleTheme));
+    let gear = button(center(icon(Icon::Settings, 14.0))).width(26).height(26).padding(0).style(theme::btn_segment(app.settings_open));
+    bar = bar.push(tooltip(
+        gear.on_press(Message::ShowSettings(!app.settings_open)),
+        container(text("Settings").size(SMALL)).padding([4, 8]).style(theme::tooltip),
+        tooltip::Position::Bottom,
+    ));
     container(bar).width(Length::Fill).style(theme::sidebar).into()
 }
 
@@ -283,6 +290,238 @@ fn folder_list(app: &App, m: Mode) -> El<'_> {
         ),
     };
     col.push(label_button(Some(Icon::FolderOpen), "Browse…").style(theme::btn_primary).on_press(Message::PickFolder)).into()
+}
+
+// ── Settings ──────────────────────────────────────────────────────────────────
+
+/// What can go between names when they are saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Separator(&'static str, &'static str);
+
+impl std::fmt::Display for Separator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.1)
+    }
+}
+
+const SEPARATORS: [Separator; 4] = [
+    Separator("; ", "A; B  (semicolon and space)"),
+    Separator(";", "A;B  (semicolon)"),
+    Separator(" / ", "A / B  (slash)"),
+    Separator(", ", "A, B  (comma)"),
+];
+
+/// Characters that can separate names, and what they are called.
+const SPLITS: [(char, &str); 6] = [(';', "Semicolon"), (',', "Comma"), ('|', "Bar"), ('&', "Ampersand"), (':', "Colon"), ('/', "Slash")];
+
+/// A title and what the section is about.
+fn section<'a>(title: &'a str, about: &'a str) -> El<'a> {
+    let mut col = column![text(title).size(15).font(theme::SEMIBOLD)].spacing(2).padding(Padding::ZERO.top(18.0));
+    if !about.is_empty() {
+        col = col.push(muted(about));
+    }
+    col.into()
+}
+
+/// A label and its description on the left, the control on the right.
+fn setting<'a>(label: &'a str, about: &'a str, control: impl Into<El<'a>>) -> El<'a> {
+    let mut left = column![text(label).size(BODY).font(theme::MEDIUM)].spacing(2).width(Length::Fill);
+    if !about.is_empty() {
+        left = left.push(muted(about));
+    }
+    container(row![left, control.into()].spacing(24).align_y(Alignment::Center))
+        .padding([10, 14])
+        .style(theme::muted_box(0.5, theme::R_MD))
+        .into()
+}
+
+fn switch<'a>(on: bool, to: fn(bool) -> Opt) -> El<'a> {
+    checkbox(on).on_toggle(move |b| Message::Setting(to(b))).size(18).into()
+}
+
+fn settings_page(app: &App) -> El<'_> {
+    let s = &app.settings;
+    let segment = |on: bool, label: &'static str, msg: Message| {
+        label_button(None, label).style(theme::btn_segment(on)).on_press_maybe((!on).then_some(msg))
+    };
+    let mut col = column![
+        row![
+            icon_button(Icon::ArrowLeft, "Back", Message::ShowSettings(false)),
+            text("Settings").size(TITLE).font(theme::SEMIBOLD),
+            space().width(Length::Fill),
+            label_button(Some(Icon::RotateCcw), "Reset to defaults").style(theme::btn_outline).on_press(Message::Setting(Opt::Reset)),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+        muted("Changes are used at once and kept between runs. Reset puts back every option as it first was; your folders and TMDB key stay."),
+    ]
+    .spacing(8);
+
+    col = col.push(section("Appearance", "How Tagsmith looks."));
+    col = col.push(setting(
+        "Theme",
+        "",
+        row![
+            segment(!s.light, "Dark", Message::ToggleTheme),
+            segment(s.light, "Light", Message::ToggleTheme),
+        ]
+        .spacing(6),
+    ));
+
+    col = col.push(section("Names", "Artists, album artists, composers, genres and other fields that hold several names."));
+    let mut splits = Row::new().spacing(14).align_y(Alignment::Center);
+    for (c, label) in SPLITS {
+        let on = c == ';' || s.split_at.contains(c);
+        let mut b = checkbox(on).label(format!("{label}  {c}")).size(16).text_size(SMALL);
+        if c != ';' {
+            b = b.on_toggle(move |v| Message::Setting(Opt::SplitAt(c, v)));
+        }
+        splits = splits.push(b);
+    }
+    col = col.push(setting(
+        "Names are separated by",
+        "Where one name ends and the next begins, in your files and as you type. The semicolon always separates names. A slash splits names like AC/DC.",
+        splits,
+    ));
+    let sep = SEPARATORS.iter().find(|x| x.0 == s.name_separator).cloned();
+    col = col.push(setting(
+        "Written between names",
+        "When saving. Most players, Android ones too, split names at a semicolon.",
+        pick_list(SEPARATORS, sep, |x| Message::Setting(Opt::Separator(x.0.to_string())))
+            .placeholder(s.name_separator.clone())
+            .text_size(13)
+            .padding([5, 9])
+            .width(250)
+            .style(theme::pick)
+            .menu_style(theme::pick_menu),
+    ));
+    col = col.push(setting(
+        "Tidy the other names of a file you save",
+        "Its other name fields are written the same way too, though you didn't change them.",
+        switch(s.tidy_names, Opt::TidyNames),
+    ));
+    col = col.push(setting(
+        "Suggest names while typing",
+        "Names from the folders you opened, each only in its own field.",
+        switch(s.name_hints, Opt::NameHints),
+    ));
+
+    col = col.push(section("Suggestions", "Help with tags that look wrong."));
+    col = col.push(setting(
+        "Point out tags that look wrong",
+        "Spelling, names written in different ways, track names without the video's title. Shown above the form.",
+        switch(s.show_suggestions, Opt::Suggestions),
+    ));
+
+    col = col.push(section("Saving", "How tags are written into your files."));
+    col = col.push(setting(
+        "Videos",
+        if s.video_direct {
+            "Only the tags are written, in the video itself: fast, no extra space."
+        } else {
+            "A copy is written, checked, then replaces the video. Safest, but needs room for the copy."
+        },
+        row![
+            segment(!s.video_direct, "Through a copy", Message::SaveDirectly(false)),
+            segment(s.video_direct, "Directly", Message::SaveDirectly(true)),
+        ]
+        .spacing(6),
+    ));
+    col = col.push(setting(
+        "Mend damaged files",
+        "Junk that other programs left around the sound, or old tag leftovers, are cut off while saving, so these files can be saved. The sound isn't changed.",
+        switch(s.mend, Opt::Mend),
+    ));
+
+    col = col.push(section("Online", "Covers and posters found online."));
+    col = col.push(setting(
+        "Language of covers",
+        "Which country's store and posters are searched first.",
+        pick_list(online::Language::ALL, Some(s.cover_language), Message::OnlineLanguage)
+            .text_size(13)
+            .padding([5, 9])
+            .width(200)
+            .style(theme::pick)
+            .menu_style(theme::pick_menu),
+    ));
+    let key: El = if s.tmdb_key.is_empty() {
+        let save = (!app.key_typed.trim().is_empty()).then(|| Message::SaveKey(app.key_typed.clone()));
+        row![
+            input("TMDB key", &app.key_typed, false)
+                .secure(true)
+                .on_input(|k| Message::Setting(Opt::KeyTyped(k)))
+                .on_submit_maybe(save.clone())
+                .width(220),
+            label_button(None, "Use").style(theme::btn_outline).on_press_maybe(save),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into()
+    } else {
+        label_button(None, "Remove key").style(theme::btn_outline).on_press(Message::SaveKey(String::new())).into()
+    };
+    col = col.push(setting(
+        "TMDB key",
+        if s.tmdb_key.is_empty() {
+            "For large posters of nearly every movie: make a free key at themoviedb.org (Settings, API)."
+        } else {
+            "Your key is used. This product uses the TMDB API but is not endorsed or certified by TMDB."
+        },
+        key,
+    ));
+
+    col = col.push(section("Player", "The player above the form."));
+    let volume = app.player.volume();
+    col = col.push(setting(
+        "Volume",
+        "",
+        row![
+            icon(Icon::Volume2, 14.0),
+            slider(0.0..=1.0, volume, Message::Volume)
+                .step(0.02_f32)
+                .on_release(Message::VolumeSet)
+                .style(theme::slider)
+                .width(160),
+            container(muted(format!("{:.0}%", volume * 100.0))).width(40),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    ));
+
+    col = col.push(section("Recent folders", "The folders opened before, offered when you open one. The folders themselves stay."));
+    for m in Mode::ALL {
+        let n = s.folders(m).len();
+        let about = match n {
+            0 => "None yet".to_string(),
+            1 => "1 folder".to_string(),
+            n => format!("{n} folders"),
+        };
+        col = col.push(setting(
+            m.name(),
+            "",
+            row![
+                muted(about),
+                label_button(None, "Clear").style(theme::btn_outline).on_press_maybe((n > 0).then_some(Message::Setting(Opt::ForgetAll(m)))),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        ));
+    }
+
+    col = col.push(section("About", ""));
+    col = col.push(setting(
+        "Halo Tagsmith",
+        "Edits the tags of music, audiobooks and videos.",
+        muted(format!("Version {}", env!("CARGO_PKG_VERSION"))),
+    ));
+
+    let body = container(col.spacing(8).padding(Padding::from([16.0, 24.0]).bottom(32.0))).max_width(860);
+    scrollable(center_x(body)).direction(vscroll()).style(theme::scroll).height(Length::Fill).into()
+}
+
+/// `el` in the middle of the width.
+fn center_x<'a>(el: impl Into<El<'a>>) -> El<'a> {
+    container(el).width(Length::Fill).center_x(Length::Fill).into()
 }
 
 // ── The page of known names ───────────────────────────────────────────────────
