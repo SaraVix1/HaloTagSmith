@@ -110,7 +110,9 @@ pub fn length(path: &Path) -> Option<std::time::Duration> {
         let probe = probe.options(ParseOptions::new().read_tags(false).read_cover_art(false));
         halo_tags::guarded(|| probe.read().map(|f| f.properties().duration()).map_err(|e| e.to_string()))
     };
-    storage::with_path(path.to_str()?, read).ok().filter(|d| !d.is_zero())
+    let name = path.to_str()?;
+    let read = storage::with_path(name, read).ok().or_else(|| crate::aac::reading(name, &mut storage::open(path).ok()?, read)?.ok());
+    read.filter(|d| !d.is_zero())
 }
 
 /// Refuse the whole save when a value doesn't fit one of the files: better
@@ -221,7 +223,7 @@ fn apply_one(c: &Change, covers: &Path, mend: bool) -> Result<Option<Change>, St
         crate::mend::repair(&c.path)?;
     }
     dates::repair(&c.path)?;
-    storage::changing(path, |p| halo_tags::write(p, &new))?;
+    storage::changing(path, |p| crate::aac::write(p, &new))?;
     Ok(Some(Change { path: c.path.clone(), fields: old, ..Default::default() }))
 }
 

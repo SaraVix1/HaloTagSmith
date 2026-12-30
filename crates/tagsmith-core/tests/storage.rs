@@ -92,6 +92,77 @@ fn long_files_read_as_on_the_disk() {
     }
 }
 
+/// AAC files with what looks like a (wrong) frame's start in their sound: the
+/// tag library calls them damaged.
+#[test]
+fn aac_with_sound_like_a_frame_start() {
+    let own = tempfile::tempdir().unwrap();
+    let disk = tempfile::tempdir().unwrap();
+    let there = picked(own.path());
+    // 44.1 kHz stereo, 300 bytes each, for 10 s.
+    let frame = |n: usize| {
+        let mut f = vec![0xff, 0xf1, 0x50, 0x80, (300 >> 3) as u8, ((300 & 7) << 5) as u8 | 0x1f, 0xfc];
+        f.resize(300, n as u8 % 200);
+        f[100..103].copy_from_slice(&[0xff, 0xf1, 0x3c]);
+        f
+    };
+    let sound: Vec<u8> = (0..431).flat_map(frame).collect();
+    let mut old = b"TAGOld one".to_vec();
+    old.resize(128, 0);
+    let files = [
+        ("plain.aac", sound.clone(), sound.len()),
+        ("old.aac", [&sound[..], &old].concat(), sound.len()),
+        ("cut.aac", sound[..sound.len() - 50].to_vec(), sound.len() - 50),
+    ];
+    let cover = own.path().join("c.png");
+    std::fs::write(&cover, [b"\x89PNG\r\n\x1a\n".as_slice(), &[7; 200_000]].concat()).unwrap();
+    for (n, d, _) in &files {
+        std::fs::write(disk.path().join(n), d).unwrap();
+        assert!(tagsmith_core::edit::length(&there.put(n, d)).is_some_and(|l| (9..=11).contains(&l.as_secs())), "{n}");
+        assert!(halo_tags::read(disk.path().join(n).to_str().unwrap()).is_err(), "the library reads it: aac.rs can go");
+    }
+    for root in [disk.path(), &there.root] {
+        let bytes = |n: &str| match root == there.root {
+            true => there.get(&root.join(n)),
+            false => std::fs::read(root.join(n)).unwrap(),
+        };
+        let all = |title: Option<&str>| {
+            let found = scan(root, &[], &Progress::default()).unwrap();
+            assert_eq!(found.len(), files.len());
+            for e in found {
+                assert!(e.error.is_none(), "{:?}: {:?}", e.path, e.error);
+                let first = if e.path.ends_with("old.aac") { Some("Old one") } else { None };
+                assert_eq!(e.tags.title.as_deref(), title.or(first), "{:?}", e.path);
+                // (No room for one in an old tag.)
+                assert_eq!(edit::cover(&e.path).is_some(), title.is_some() && first.is_none(), "{:?}", e.path);
+            }
+        };
+        all(None);
+        let fields = vec![(Field::Title, text("New")), (Field::Cover, Value::Pictures(vec![(cover.to_str().unwrap().into(), FRONT_COVER)]))];
+        let changes = files.each_ref().map(|(n, ..)| Change { path: root.join(n), fields: fields.clone(), ..Default::default() });
+        let out = run(&changes, &Saving::within(own.path()));
+        assert!(out.failed.is_empty(), "{:?}", out.failed);
+        all(Some("New"));
+        let same = || {
+            for (n, d, len) in &files {
+                let now = bytes(n);
+                let at = now.windows(300).position(|w| w == &d[..300]).unwrap();
+                assert!(now[at..at + len] == d[..*len], "{n}: the sound changed");
+                assert!(now.len() - at - len <= 128, "{n}: more behind the sound");
+            }
+        };
+        same();
+        let back = run(&out.undo, &Saving::within(own.path()));
+        assert!(back.failed.is_empty(), "{:?}", back.failed);
+        all(None);
+        same();
+    }
+    for (n, ..) in &files {
+        assert!(there.get(&there.root.join(n)) == std::fs::read(disk.path().join(n)).unwrap(), "{n}");
+    }
+    assert_eq!((there.all().len(), left(disk.path())), (files.len(), files.len()), "nothing left behind");
+}
+
 /// Stands in for a folder picked on Android: the paths exist nowhere (the data
 /// is in numbered files), and a swap takes two steps.
 struct Picked {

@@ -35,7 +35,10 @@ pub fn reading<T>(path: &str, f: impl Fn(&str) -> Result<T, String>) -> Result<T
     };
     match copy() {
         Ok(Some(tmp)) => f(tmp.path().to_str().ok_or("The temporary folder's name isn't valid text.")?),
-        Ok(None) => storage::with_tags(path, &mut file, f),
+        Ok(None) => match storage::with_tags(path, &mut file, &f) {
+            Err(e) => crate::aac::reading(path, &mut file, f).unwrap_or(Err(e)),
+            ok => ok,
+        },
         Err(e) => Err(format!("Can't read the file's date: {e}")),
     }
 }
