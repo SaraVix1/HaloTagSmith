@@ -37,7 +37,7 @@ fn long_files_read_as_on_the_disk() {
     for e in ["mp3", "flac", "m4a", "m4b", "ogg", "opus", "wav", "aiff", "aac"] {
         let p = disk.path().join(format!("good.{e}"));
         let mut c = Command::new("ffmpeg");
-        c.args(["-loglevel", "error", "-f", "lavfi", "-i", "anoisesrc=d=60", "-b:a", "128k", "-metadata", "title=Old"]);
+        c.args(["-loglevel", "error", "-f", "lavfi", "-i", "anoisesrc=d=60:seed=1", "-b:a", "128k", "-metadata", "title=Old"]);
         if matches!(e, "m4a" | "m4b") {
             c.args(["-c:a", "aac", "-f", "mp4"]);
         }
