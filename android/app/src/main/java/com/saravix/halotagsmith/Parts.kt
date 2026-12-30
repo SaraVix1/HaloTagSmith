@@ -254,7 +254,7 @@ fun Dialogs(ui: Ui, model: Model) {
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Checkbox(e.tracks && can, null, enabled = can)
-                            Text("In audio and subtitle names too", Modifier.padding(start = 10.dp))
+                            Text("In the track names too", Modifier.padding(start = 10.dp))
                         }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -309,6 +309,6 @@ private fun EpisodeLine(r: uniffi.tagsmith_ffi.EpisodeRow) = Column {
     Text(r.title.ifEmpty { "No title" }, style = MaterialTheme.typography.titleSmall)
     val about = listOf(r.show, if (r.season.isEmpty()) "" else "Season ${r.season}", if (r.episode.isEmpty()) "" else "Episode ${r.episode}", if (r.year.isEmpty()) "" else "Year ${r.year}")
     Text(about.filter { it.isNotEmpty() }.joinToString(" · "), style = small)
-    if (r.tracks.isNotEmpty()) Text("Audio and subtitles: ${r.tracks.joinToString()}", color = quiet, style = small, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    if (r.tracks.isNotEmpty()) Text("Tracks: ${r.tracks.joinToString()}", color = quiet, style = small, maxLines = 2, overflow = TextOverflow.Ellipsis)
     if (r.title != r.oldTitle) Text(if (r.oldTitle.isEmpty()) "No title now" else "Now: ${r.oldTitle}", color = quiet, style = small)
 }

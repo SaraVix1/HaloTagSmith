@@ -9,6 +9,8 @@ Add a line under the top heading (the version `dev` carries) with every change a
 - Halo Tagsmith for **Android** (12 and newer), on phones and tablets, with everything the desktop app does. Pick a folder once and edit its music, audiobooks and videos. Two APKs: ARMv8 for nearly every phone, ARMv7 for old 32-bit ones.
 - Large folders open quickly on Android: only the part of a song with its tags is read, not the whole file. The bar counts live: the files found, then how many of them are read.
 - Suggested titles for videos, from the folder and file names: show, season, episode and title for a series, also in its audio and subtitle names, and the title and year of a film. Look at them first, then use them.
+- The name of a video's picture track can be edited, beside those of its audio and subtitles. Players show it: Jellyfin in its Video line, where a site's name often stands. Tagsmith then suggests the title instead.
+- Site names with any country's ending ("www.site.de") are recognised, and taking one out of "[DD+5.1 - www.site.de]" leaves no dash behind.
 - Lists of videos show the file name first.
 - A video's IMDb ID is kept in its comment. An option, off at first, puts it in the file name too.
 - More ways to separate names, in Settings: the word "and", and any characters or words of your own.

@@ -84,7 +84,7 @@ A feature added to the desktop later gets a line here too.
 - [ ] Suggestions: take one, take all, or keep as it is
 - [ ] File name: change it, take it from the title, or the title from it; subtitle files follow
 - [ ] Rename a book's files by a pattern, with numbers changed or files skipped by hand
-- [ ] Video: audio and subtitle track names, following a changed title or not; save directly or through a checked copy
+- [ ] Video: picture, audio and subtitle track names, following a changed title or not; save directly or through a checked copy
 - [ ] Save, discard, undo; ask about unsaved changes before leaving
 - [ ] Repair damaged files; the same clear error messages, and the list of files that failed
 - [ ] After a video save is cut off, the old tags are put back at the next start
@@ -220,7 +220,7 @@ Videos go by their file names: first in the list, with the title below, and at
 the top of the edit page (the user's wish). The list shows season and episode,
 and one button suggests, to be confirmed, what the names of the selected files and
 their folders say (`episode.rs`): title, show, season and episode of a series; title
-(never with the year) and Year tag of a film; the title in audio and subtitle names.
+(never with the year) and Year tag of a film; the title in the track names.
 A picked folder's real name reaches core through `call_folder`. The desktop app has
 the same. Separators of names: the word "and" (off at first) and the user's own can
 be added in Settings, and each can also be written between names (";" at first). The poster search shows IMDb IDs and keeps one

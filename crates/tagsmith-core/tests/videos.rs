@@ -116,7 +116,7 @@ fn edits_leave_picture_and_sound_identical() {
                 (Field::Narrator, list(&["One Actor", "Two Actor"])),
                 (Field::Description, text(long.trim())),
             ];
-            let names: Vec<_> = info.tracks.iter().skip(1).map(|t| (t.id, format!("தமிழ் name {}", t.id))).collect();
+            let names: Vec<_> = info.tracks.iter().map(|t| (t.id, format!("தமிழ் name {}", t.id))).collect();
             let seen = write(&fields, &names);
             assert!(seen.contains("New title") && !seen.contains("Old title"), "{original:?}\n{seen}");
             for (_, n) in &names {

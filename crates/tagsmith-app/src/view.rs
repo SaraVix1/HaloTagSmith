@@ -16,7 +16,7 @@ use tagsmith_core::episode::{Fill, Titles};
 use tagsmith_core::mode::{Mode, Shared};
 use tagsmith_core::online::{self, Choice};
 use tagsmith_core::rename::Renaming;
-use tagsmith_core::video::{size, TrackKind};
+use tagsmith_core::video::{size, Numbers};
 use tagsmith_core::{names, Field, Kind};
 
 use crate::app::{folder_name, App, Cropping, Message, Online, Opt, Typing};
@@ -1017,7 +1017,7 @@ fn form_pane(app: &App) -> El<'_> {
         if n > 0 {
             let label = match n {
                 1 => "Change the title in 1 audio or subtitle name too".to_string(),
-                n => format!("Change the title in {n} audio and subtitle names too"),
+                n => format!("Change the title in {n} track names too"),
             };
             let b = checkbox(app.editor.tracks_follow).label(label).on_toggle(Message::TracksFollow).size(16).text_size(SMALL);
             bottom = bottom.push(container(b).padding(Padding::new(14.0).bottom(0)));
@@ -1311,23 +1311,18 @@ fn crop_dialog<'a>(app: &'a App, c: &'a Cropping) -> El<'a> {
     )
 }
 
-/// Names of the audio and subtitle tracks.
+/// Names of the picture, audio and subtitle tracks.
 fn tracks(app: &App) -> El<'_> {
-    let mut col = column![text("Audio and subtitle names").size(BODY).font(theme::MEDIUM)].spacing(8);
+    let mut col = column![text("Video, audio and subtitle names").size(BODY).font(theme::MEDIUM)].spacing(8);
     let Some(list) = app.editor.tracks() else {
         return col.push(muted("These videos don't have the same tracks. Select one, or similar ones, to name them.")).into();
     };
     if list.is_empty() {
-        return col.push(muted("No audio or subtitle tracks")).into();
+        return col.push(muted("No tracks")).into();
     }
-    let (mut audio, mut subtitles) = (0, 0);
+    let mut numbers = Numbers::default();
     for (t, name) in list {
-        let (kind, n) = match t.kind {
-            TrackKind::Audio => ("Audio", &mut audio),
-            _ => ("Subtitle", &mut subtitles),
-        };
-        *n += 1;
-        let mut label = format!("{kind} {n}");
+        let mut label = numbers.label(t.kind);
         for part in [&t.language, &t.codec] {
             if !part.is_empty() {
                 label += &format!("  ·  {part}");
@@ -1476,7 +1471,7 @@ fn episodes_dialog(app: &App, fill: Fill) -> El<'_> {
             _ => format!("Now: {}", p.old_title),
         };
         let title = if p.title.is_empty() { "No title".to_string() } else { p.title };
-        let tracks = (!p.tracks.is_empty()).then(|| cut(line(format!("Audio and subtitles: {}", p.tracks.join(", ")), SMALL).color(k.muted_fg).into()));
+        let tracks = (!p.tracks.is_empty()).then(|| cut(line(format!("Tracks: {}", p.tracks.join(", ")), SMALL).color(k.muted_fg).into()));
         column![
             cut(line(folder_name(&p.path), SMALL).color(k.muted_fg).into()),
             row![cut(line(title, BODY).font(theme::MEDIUM).into()), cut(line(about, 13.0).into())].spacing(12),
@@ -1491,7 +1486,7 @@ fn episodes_dialog(app: &App, fill: Fill) -> El<'_> {
         row![muted("Title")].extend(choice).spacing(6).align_y(Alignment::Center),
         container(scrollable(list).direction(vscroll()).style(theme::scroll).width(Length::Fill)).max_height(400),
         checkbox(fill.tracks && fill.titles != Titles::Keep)
-            .label("The title in the names of audio and subtitles too")
+            .label("The title in the track names too")
             .on_toggle_maybe((fill.titles != Titles::Keep).then_some(move |on| Message::Episodes(Some(Fill { tracks: on, ..fill }))))
             .size(16)
             .text_size(SMALL),
