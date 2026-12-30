@@ -27,7 +27,7 @@ use tagsmith_core::online::{self, Ask, Language, Spelling};
 use tagsmith_core::rename::Renaming;
 use tagsmith_core::settings::Settings;
 use tagsmith_core::suggest::Suggestion;
-use tagsmith_core::video::{self, SaveMode, TrackKind};
+use tagsmith_core::video::{self, SaveMode};
 use tagsmith_core::{mend, names, storage, Field, Value};
 
 pub use access::*;
@@ -797,20 +797,18 @@ impl Session {
         self.lock().editor.edit_file_name(name);
     }
 
-    /// Audio and subtitle tracks of the selected videos; none when they don't
+    /// Picture, audio and subtitle tracks of the selected videos; none when they don't
     /// have the same ones.
     pub fn tracks(&self) -> Vec<TrackRow> {
         let i = self.lock();
         let e = &i.editor;
-        let (mut audio, mut subtitles) = (0, 0);
+        let mut numbers = video::Numbers::default();
         let mut row = |t: &video::Track, name: Option<String>| {
-            let (kind, n) = if t.kind == TrackKind::Audio { ("Audio", &mut audio) } else { ("Subtitle", &mut subtitles) };
-            *n += 1;
             let typed = e.track_edits.get(&t.id).cloned();
             let new = typed.clone().or_else(|| e.followed_name(t.id));
             TrackRow {
                 id: t.id,
-                label: format!("{kind} {n}"),
+                label: numbers.label(t.kind),
                 language: t.language.clone(),
                 codec: t.codec.clone(),
                 differs: new.is_none() && name.is_none(),

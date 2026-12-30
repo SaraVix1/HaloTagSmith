@@ -16,7 +16,7 @@ use crate::known::{Known, PEOPLE};
 use crate::online;
 use crate::rename::{self, Renaming};
 use crate::suggest::{self, Suggestion};
-use crate::video::{Track, TrackKind};
+use crate::video::{Numbers, Track, TrackKind};
 use crate::names;
 
 /// Undo steps kept.
@@ -138,6 +138,14 @@ impl Default for Editor {
             tidy_names: true,
             undo: Vec::new(),
         }
+    }
+}
+
+/// What `t`, called `name`, may be called in a video titled `title`.
+fn track_name(t: &Track, title: &str, name: &str) -> Option<(String, suggest::Why)> {
+    match t.kind {
+        TrackKind::Video => suggest::video_name(title, name),
+        _ => suggest::track_name(title, &t.language, name),
     }
 }
 
@@ -381,33 +389,29 @@ impl Editor {
         suggest::find(self.mode, self.targets().take(MOST_SUGGESTED), self.entries.iter().filter(|e| self.in_mode(e)), known)
     }
 
-    /// Audio and subtitle names of the selected videos without their title in
-    /// them, as they stand in the form, so a new title counts. Only when the
+    /// Track names of the selected videos without their title in them (the
+    /// picture's: with a site in it), as they stand in the form, so a new title counts. Only when the
     /// name would be the same in all of them, as a track has one box.
     pub fn track_suggestions(&self, known: &Known) -> Vec<Suggestion> {
         let Some(list) = self.tracks().filter(|_| self.mode == Mode::Video) else { return Vec::new() };
         let files: Vec<&Entry> = self.targets().take(MOST_SUGGESTED).collect();
-        let (mut audio, mut subtitles, mut out) = (0, 0, Vec::new());
+        let (mut numbers, mut out) = (Numbers::default(), Vec::new());
         for (t, _) in list {
-            let (kind, n) = match t.kind {
-                TrackKind::Audio => ("Audio", &mut audio),
-                _ => ("Subtitle", &mut subtitles),
-            };
-            *n += 1;
+            let label = numbers.label(t.kind);
             if self.track_edits.contains_key(&t.id) {
                 continue;
             }
             let one = |e: &Entry| {
                 let t = e.tracks.iter().find(|o| o.id == t.id)?;
                 let name = self.tracks_follow.then(|| self.followed(e, t)).flatten().unwrap_or_else(|| t.name.clone());
-                let (to, why) = suggest::track_name(&self.title_of(e)?, &t.language, &name)?;
+                let (to, why) = track_name(t, &self.title_of(e)?, &name)?;
                 Some((name, to, why))
             };
             let mut all = files.iter().map(|e| one(e));
             let Some(Some((from, to, why))) = all.next() else { continue };
             if all.all(|o| o.as_ref().is_some_and(|(f, t, _)| *f == from && *t == to)) && !known.is_kept(self.mode, Field::Title, &from, &to) {
                 let files = files.iter().map(|e| e.path.clone()).collect();
-                out.push(Suggestion { field: Field::Title, track: Some((t.id, format!("{kind} {n}"))), from, to, why, files });
+                out.push(Suggestion { field: Field::Title, track: Some((t.id, label)), from, to, why, files });
             }
         }
         out
@@ -917,7 +921,7 @@ impl Editor {
     /// The name a track gets because it holds the title being changed (or the
     /// file's name).
     fn followed(&self, e: &Entry, t: &Track) -> Option<String> {
-        if self.mode != Mode::Video || !matches!(t.kind, TrackKind::Audio | TrackKind::Subtitle) {
+        if self.mode != Mode::Video || t.kind == TrackKind::Other {
             return None;
         }
         if let Some(title) = self.title_of(e).filter(|_| self.tracks_titled) {
@@ -937,12 +941,12 @@ impl Editor {
     /// The name of `t` with `title` in it: instead of the old one, or before
     /// its language.
     fn titled(&self, e: &Entry, t: &Track, title: &str) -> Option<String> {
-        if !matches!(t.kind, TrackKind::Audio | TrackKind::Subtitle) {
+        if t.kind == TrackKind::Other {
             return None;
         }
         let stem = e.path.file_stem().map(|s| s.to_string_lossy().into_owned());
         let name = [e.tags.title.clone(), stem].into_iter().flatten().find_map(|old| names::retitle(&t.name, &old, title));
-        let to = suggest::track_name(title, &t.language, name.as_ref().unwrap_or(&t.name));
+        let to = track_name(t, title, name.as_ref().unwrap_or(&t.name));
         to.map(|(n, _)| n).or(name)
     }
 
@@ -994,8 +998,8 @@ impl Editor {
         (!title.is_empty() && title != name).then_some(title)
     }
 
-    /// Audio and subtitle tracks of the selected videos with their name (`None`
-    /// = differs); `None` when the videos don't have the same tracks.
+    /// Picture, audio and subtitle tracks of the selected videos, in this
+    /// order, with their name (`None` = differs); `None` when the videos don't have the same tracks.
     pub fn tracks(&self) -> Option<Vec<(&Track, Option<String>)>> {
         let named = |e: &'_ Entry| -> Vec<(u64, TrackKind)> { e.tracks.iter().map(|t| (t.id, t.kind)).collect() };
         let files: Vec<&Entry> = self.targets().collect();
@@ -1003,7 +1007,8 @@ impl Editor {
         if files.iter().any(|e| named(e) != named(first)) {
             return None;
         }
-        let list = first.tracks.iter().enumerate().filter(|(_, t)| matches!(t.kind, TrackKind::Audio | TrackKind::Subtitle));
-        Some(list.map(|(i, t)| (t, files.iter().all(|e| e.tracks[i].name == t.name).then(|| t.name.clone()))).collect())
+        let mut list: Vec<_> = first.tracks.iter().enumerate().filter(|(_, t)| t.kind != TrackKind::Other).collect();
+        list.sort_by_key(|(_, t)| t.kind != TrackKind::Video);
+        Some(list.into_iter().map(|(i, t)| (t, files.iter().all(|e| e.tracks[i].name == t.name).then(|| t.name.clone()))).collect())
     }
 }

@@ -285,7 +285,7 @@ pub struct TitleRow {
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct TrackRow {
     pub id: u64,
-    /// "Audio 1"
+    /// "Video", "Audio 1"
     pub label: String,
     pub language: String,
     pub codec: String,

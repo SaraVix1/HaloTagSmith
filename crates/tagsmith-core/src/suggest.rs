@@ -19,7 +19,7 @@ pub enum Why {
     Spelling,
     /// The rest of the album has another one.
     Album,
-    /// An audio or subtitle name without the video's title.
+    /// A track's name without the video's title.
     Track,
 }
 
@@ -37,7 +37,7 @@ impl Why {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Suggestion {
     pub field: Field,
-    /// For an audio or subtitle name: the track, and what it is called in the
+    /// For the name of a track: which, and what it is called in the
     /// form ("Audio 1"). `field` is then the title.
     pub track: Option<(u64, String)>,
     pub from: String,
@@ -126,6 +126,19 @@ const DETAILS: [&str; 11] = ["Original", "Dubbed", "Commentary", "Forced", "SDH"
 pub fn language(code: &str) -> &'static str {
     let code = code.split(['-', '_']).next().unwrap_or_default().to_ascii_lowercase();
     LANGUAGES.iter().find(|(_, codes)| codes.contains(&code.as_str())).map_or("", |(name, _)| name)
+}
+
+/// What the picture's track called `name` may be called in a video titled
+/// `title`: the title instead of a site's name. Players show it (Jellyfin in
+/// its Video line). Other names stay, "Director's cut" say.
+pub fn video_name(title: &str, name: &str) -> Option<(String, Why)> {
+    let (title, name) = (title.trim(), name.trim());
+    let clean = cleaned(name).filter(|c| c != name);
+    if without_sites(name) == name || clean.as_ref().is_some_and(|c| names::has_words(c, title)) {
+        return clean.map(|c| (c, Why::Odd));
+    }
+    // (A title that is a site's name itself is no better.)
+    (!title.is_empty() && without_sites(title) == title).then(|| (title.to_string(), Why::Track))
 }
 
 /// What an audio or subtitle track called `name` may be called in a video
@@ -219,11 +232,26 @@ pub fn cleaned(s: &str) -> Option<String> {
     if t.contains('_') && !t.contains(' ') {
         t = t.replace('_', " ");
     }
-    t = without_sites(&t);
+    t = without_loose_dashes(&without_sites(&t));
     let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
     let t = t.trim_matches(|c: char| c == ' ' || "-_~|;,:".contains(c));
     // Nothing but such: then it's meant.
     (!t.is_empty() && t != s).then(|| t.to_string())
+}
+
+/// "[DD+5.1 - ]" → "[DD+5.1]": what stood behind the dash is gone.
+fn without_loose_dashes(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if ")]}".contains(c) {
+            let t = out.trim_end();
+            if let Some(before) = t.strip_suffix(['-', '–', '|']).filter(|b| b.ends_with(' ') && !b.trim_end().ends_with(['(', '[', '{'])) {
+                out.truncate(before.trim_end().len());
+            }
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Without "www.site.com", "[320kbps]" and the brackets left empty by that.
@@ -235,6 +263,10 @@ fn without_sites(s: &str) -> String {
         let w = w.trim_start_matches("https://").trim_start_matches("http://").trim_matches(|c| c == '-' || c == '/' || c == ':');
         let w = w.split('/').next().unwrap_or(w).to_lowercase();
         let Some((name, end)) = w.rsplit_once('.') else { return false };
+        // Any country's, when it says so itself.
+        if name.starts_with("www.") && name.len() > 5 && (2..=6).contains(&end.len()) && end.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return true;
+        }
         ENDS.contains(&end) && name.chars().count() > 2 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
             && name.split('.').any(|p| p.len() > 2)
     };
@@ -275,6 +307,11 @@ fn without_sites(s: &str) -> String {
             }
         }
     }
+    // "Don - www.site.com - Tamil": one dash is enough.
+    let mut out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    while out.contains(" - - ") {
+        out = out.replace(" - - ", " - ");
+    }
     out
 }
 
@@ -309,6 +346,10 @@ mod tests {
             ("Kannana_Kanne", "Kannana Kanne"),
             ("Vaseegara - MassTamilan.com", "Vaseegara"),
             ("Roja [www.StarMusiQ.com]", "Roja"),
+            ("Roja - www.1TamilMV.de", "Roja"),
+            ("Roja - www.1TamilMV.de - Tamil", "Roja - Tamil"),
+            ("Ramayana - [DD+5.1 - ] - Tamil", "Ramayana - [DD+5.1] - Tamil"),
+            ("Ramayana - [DD+5.1 - 192Kbps] - Tamil", "Ramayana - [DD+5.1] - Tamil"),
             ("Rowdy Baby-Masstamilan.io", "Rowdy Baby"),
             ("Munbe Vaa (320 Kbps)", "Munbe Vaa"),
             ("Munbe Vaa [128kbps] - Tamil", "Munbe Vaa - Tamil"),
@@ -324,7 +365,7 @@ mod tests {
             assert_eq!(c(from).unwrap_or(from.into()), to, "{from}");
         }
         for right in ["ரோஜா", "Beyoncé", "AC/DC", "#1 Crush", "N*E*R*D", "will.i.am", "S. P. B.", "What?!", "Mr. in", "Vol. 1 (Live)",
-            "Dr.Dre", "A_B C", "...", "---", "ශ්‍රී", "Song (feat. X) [Live]", "St.Vincent", "x.in"] {
+            "Dr.Dre", "A_B C", "...", "---", "ශ්‍රී", "Song (feat. X) [Live]", "St.Vincent", "x.in", "Live (-)", "[ - ]", "A - - B", "www.", "Take (2 -3)"] {
             assert_eq!(c(right), None, "{right}");
         }
     }
@@ -368,6 +409,20 @@ mod tests {
         assert_eq!(track_name("", "tam", "Anything"), None);
         assert_eq!(track_name("Don", "tam", "Don - Tamil - www.TamilMV.xyz").map(|s| s.0).as_deref(), Some("Don - Tamil"));
         assert_eq!((language("ta-IN"), language("FRE"), language("xx")), ("Tamil", "French", ""));
+    }
+
+    #[test]
+    fn the_picture_is_not_named_after_a_site() {
+        let v = |name| video_name("Ramayana", name).map(|(n, _)| n);
+        for name in ["www.1TamilMV.de", "[www.TamilMV.xyz]", "Some.Film.2019 - www.site.com"] {
+            assert_eq!(v(name).as_deref(), Some("Ramayana"), "{name}");
+        }
+        assert_eq!(v("Ramayana - www.1TamilMV.de").as_deref(), Some("Ramayana"));
+        for right in ["", "Ramayana", "Director's cut", "HEVC 10bit"] {
+            assert_eq!(v(right), None, "{right}");
+        }
+        assert_eq!(video_name("", "www.site.com"), None);
+        assert_eq!(video_name("www.site.com", "www.site.com"), None);
     }
 
     #[test]
