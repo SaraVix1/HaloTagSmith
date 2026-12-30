@@ -187,7 +187,7 @@ mod tests {
         for e in ["mp3", "flac", "m4a", "ogg", "opus", "wav", "aiff", "aac"] {
             let p = dir.path().join(format!("a.{e}"));
             let mut c = std::process::Command::new("ffmpeg");
-            c.args(["-loglevel", "error", "-f", "lavfi", "-i", "anoisesrc=d=60", "-b:a", "128k", "-metadata", "title=A"]);
+            c.args(["-loglevel", "error", "-f", "lavfi", "-i", "anoisesrc=d=60:seed=1", "-b:a", "128k", "-metadata", "title=A"]);
             if !c.arg(&p).status().is_ok_and(|s| s.success()) {
                 continue;
             }

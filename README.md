@@ -46,7 +46,7 @@ cargo test --workspace                             # uses ffmpeg, if installed, 
 
 ## Build and release pipeline
 
-The CI and release workflow follow Halo's setup: CI checks on every pull request, preview and stable releases from GitHub Actions, and a version bump workflow. A release has the packages for Windows, Linux and macOS and two Android APKs: ARMv8 for 64-bit phones, which is nearly all of them, and ARMv7 for old 32-bit ones.
+The CI and release workflow follow Halo's setup: CI checks on every pull request, preview and stable releases from GitHub Actions, and a version bump workflow. A release has the packages for Windows, Linux and macOS and two Android APKs: ARMv8 for 64-bit phones, which is nearly all of them, and ARMv7 for old 32-bit ones. Each system's packages are listed in the release as soon as they are ready; the first ones make it public.
 
 Android installs an update only over an app signed with the same key. The key is made once, by hand, and kept safe with a copy elsewhere; without it nobody can update the app any more:
 

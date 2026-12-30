@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use iced::keyboard::Modifiers;
 use tagsmith_core::edit::{self, Change, Saving};
@@ -45,14 +46,39 @@ fn list(s: &str) -> Value {
     Value::List(vec![s.into()])
 }
 
+/// The separators in use are shared by the whole program, and the tests run at
+/// the same time: one that changes them runs alone.
+static SEPARATORS: RwLock<()> = RwLock::new(());
+
+/// Kept until the test is over.
+enum Turn {
+    Shared { _lock: RwLockReadGuard<'static, ()> },
+    Alone { _lock: RwLockWriteGuard<'static, ()> },
+}
+
+impl Turn {
+    fn shared() -> Turn {
+        Turn::Shared { _lock: SEPARATORS.read().unwrap_or_else(|e| e.into_inner()) }
+    }
+
+    fn alone() -> Turn {
+        Turn::Alone { _lock: SEPARATORS.write().unwrap_or_else(|e| e.into_inner()) }
+    }
+}
+
 struct Run {
     app: App,
     dir: tempfile::TempDir,
+    _turn: Turn,
 }
 
 impl Run {
     /// a: Raja, b: "Raja, Deva", c: Ilaiyaraaja, book.
     fn new() -> Run {
+        Run::taking(Turn::shared())
+    }
+
+    fn taking(turn: Turn) -> Run {
         let dir = tempfile::tempdir().unwrap();
         let song = |name: &str, title: &str, composer: &str| {
             let fields = vec![(Field::Title, text(title)), (Field::Album, text("Hits")), (Field::Composers, list(composer))];
@@ -62,7 +88,7 @@ impl Run {
         song("b.wav", "Two", "Raja, Deva");
         song("c.wav", "Three", "Ilaiyaraaja");
         wav(&dir.path().join("d.wav"), vec![(Field::Album, text("Dune")), (Field::Genres, list("Audiobook"))]);
-        let mut r = Run { app: App::new(Settings::default()), dir };
+        let mut r = Run { app: App::new(Settings::default()), dir, _turn: turn };
         r.send(Message::Open(r.dir.path().into(), None));
         r
     }
@@ -658,7 +684,7 @@ fn a_folder_opened_as_audiobooks_shows_books_without_the_genre() {
     for n in ["1.wav", "2.wav"] {
         wav(&dir.path().join(n), vec![(Field::Album, text("Dune"))]);
     }
-    let mut r = Run { app: App::new(Settings::default()), dir };
+    let mut r = Run { _turn: Turn::shared(), app: App::new(Settings::default()), dir };
     let root = r.dir.path().to_path_buf();
     r.send(Message::Open(root.clone(), Some(Mode::Books)));
     assert_eq!((r.app.editor.mode, r.shown().len(), r.app.editor.count_of(Mode::Music)), (Mode::Books, 2, 0));
@@ -817,7 +843,7 @@ fn the_volume_is_kept() {
 
 #[test]
 fn settings_change_what_tagsmith_does() {
-    let mut r = Run::new();
+    let mut r = Run::taking(Turn::alone());
     r.send(Message::ShowSettings(true));
     assert!(r.app.settings_open);
     r.send(Message::ShowNames(true));

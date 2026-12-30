@@ -7,7 +7,7 @@ use std::os::fd::IntoRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use tagsmith_ffi::*;
 
@@ -82,15 +82,35 @@ impl FolderAccess for Picked {
     }
 }
 
+/// The separators in use are shared by the whole program, and the tests run at
+/// the same time: one that changes them runs alone.
+static SEPARATORS: RwLock<()> = RwLock::new(());
+
+/// Kept until the test is over.
+enum Turn {
+    Shared { _lock: RwLockReadGuard<'static, ()> },
+    Alone { _lock: RwLockWriteGuard<'static, ()> },
+}
+
 struct Phone {
     under: String,
     music: tempfile::TempDir,
     own: tempfile::TempDir,
+    _turn: Turn,
 }
 
 impl Phone {
     fn new(under: &str) -> Phone {
-        Phone { under: under.into(), music: tempfile::tempdir().unwrap(), own: tempfile::tempdir().unwrap() }
+        Phone::taking(under, Turn::Shared { _lock: SEPARATORS.read().unwrap_or_else(|e| e.into_inner()) })
+    }
+
+    fn alone(under: &str) -> Phone {
+        Phone::taking(under, Turn::Alone { _lock: SEPARATORS.write().unwrap_or_else(|e| e.into_inner()) })
+    }
+
+    fn taking(under: &str, turn: Turn) -> Phone {
+        let dir = || tempfile::tempdir().unwrap();
+        Phone { under: under.into(), music: dir(), own: dir(), _turn: turn }
     }
 
     /// The app starts.
@@ -361,7 +381,7 @@ fn columns_and_cropping() {
 
 #[test]
 fn separators_and_real_folder_names() {
-    let phone = Phone::new("/picked/7");
+    let phone = Phone::alone("/picked/7");
     phone.make("1.mp3", &["title=One", "artist=Ann and Bob"]);
     let s = phone.start();
     s.call_folder(phone.under.clone(), "TV/Some Show/Season 1".into());
