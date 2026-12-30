@@ -301,17 +301,21 @@ fn books_and_videos() {
     s.set_type(FileType::Video).unwrap();
     s.select_only(s.files()[0].path.clone()).unwrap();
     let t = s.tracks();
-    assert_eq!((t.len(), t[0].label.as_str(), t[0].name.as_str(), t[0].edited), (1, "Audio 1", "Film stereo", false));
+    assert_eq!((t.len(), t[0].label.as_str(), t[1].label.as_str(), t[1].name.as_str(), t[1].edited), (2, "Video", "Audio 1", "Film stereo", false));
+    // The picture's own name.
+    s.type_track(t[0].id, "The picture".into());
+    s.save().unwrap();
+    assert_eq!((s.tracks()[0].name.as_str(), s.tracks()[1].name.as_str()), ("The picture", "Film stereo"));
     // For both ways of saving; the track's name follows the title.
     for direct in [true, false] {
         assert_eq!(s.options().video_direct, direct);
         s.type_field("Title".into(), "New film".into()).unwrap();
         s.follow_title(true);
-        assert_eq!((s.tracks()[0].name.as_str(), s.tracks()[0].edited), ("New film stereo", true));
+        assert_eq!((s.tracks()[1].name.as_str(), s.tracks()[1].edited), ("New film stereo", true));
         saved(s.save());
-        assert_eq!((value(&s, "Title").text.as_str(), s.tracks()[0].name.as_str()), ("New film", "New film stereo"));
+        assert_eq!((value(&s, "Title").text.as_str(), s.tracks()[1].name.as_str()), ("New film", "New film stereo"));
         saved(s.undo());
-        assert_eq!((value(&s, "Title").text.as_str(), s.tracks()[0].name.as_str()), ("Film", "Film stereo"));
+        assert_eq!((value(&s, "Title").text.as_str(), s.tracks()[1].name.as_str()), ("Film", "Film stereo"));
         s.set_options(Options { video_direct: false, ..s.options() });
     }
     s.type_file_name("Renamed".into());

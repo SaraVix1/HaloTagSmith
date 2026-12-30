@@ -53,6 +53,26 @@ pub enum TrackKind {
     Other,
 }
 
+/// Numbers the tracks of a list for their labels: "Video", "Audio 1",
+/// "Audio 2", "Subtitle 1". (There is rarely more than one picture.)
+#[derive(Debug, Default)]
+pub struct Numbers([usize; 3]);
+
+impl Numbers {
+    pub fn label(&mut self, kind: TrackKind) -> String {
+        let (at, name) = match kind {
+            TrackKind::Video => (0, "Video"),
+            TrackKind::Audio => (1, "Audio"),
+            _ => (2, "Subtitle"),
+        };
+        self.0[at] += 1;
+        match self.0[at] {
+            1 if at == 0 => name.to_string(),
+            n => format!("{name} {n}"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Track {
     pub id: u64,

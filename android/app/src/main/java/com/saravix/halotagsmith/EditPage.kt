@@ -347,7 +347,7 @@ private fun FileName(shown: Shown, name: String, fresh: Int, model: Model) {
 }
 
 @Composable
-private fun Tracks(shown: Shown, fresh: Int, model: Model) = Block("Audio and subtitle tracks") {
+private fun Tracks(shown: Shown, fresh: Int, model: Model) = Block("Video, audio and subtitle tracks") {
     if ((shown.form?.tracksFollowing ?: 0u) > 0u) {
         Switched("Change the title in the track names too", shown.form?.tracksFollow == true, model::followTitle)
     }

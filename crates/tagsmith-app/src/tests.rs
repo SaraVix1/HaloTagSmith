@@ -576,23 +576,26 @@ fn track_names_without_the_title_are_suggested() {
         track(1, TrackKind::Audio, "tam", "Other.Film.2019 - YTS"),
         track(2, TrackKind::Audio, "eng", "Don - English"),
         track(3, TrackKind::Subtitle, "eng", "Other Film SDH"),
-        track(4, TrackKind::Video, "", "Other Film"),
+        track(4, TrackKind::Video, "", "www.1TamilMV.de"),
     ];
     let shown = |r: &Run| r.app.suggestions().into_iter().map(|s| (s.track.unwrap().1, s.to)).collect::<Vec<_>>();
     let owned = |l: &[(&str, &str)]| l.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
-    assert_eq!(shown(&r), owned(&[("Audio 1", "Don - Tamil"), ("Subtitle 1", "Don - English SDH")]));
+    assert_eq!(shown(&r), owned(&[("Video", "Don"), ("Audio 1", "Don - Tamil"), ("Subtitle 1", "Don - English SDH")]));
     // A new title counts at once.
     r.send(Message::Edit(Field::Title, "Don 2".into()));
-    assert_eq!(shown(&r), owned(&[("Audio 1", "Don 2 - Tamil"), ("Subtitle 1", "Don 2 - English SDH")]));
-    let first = r.app.suggestions()[0].clone();
-    r.send(Message::Accept(first));
+    assert_eq!(shown(&r), owned(&[("Video", "Don 2"), ("Audio 1", "Don 2 - Tamil"), ("Subtitle 1", "Don 2 - English SDH")]));
+    for _ in 0..2 {
+        let first = r.app.suggestions()[0].clone();
+        r.send(Message::Accept(first));
+    }
+    assert_eq!(r.app.editor.track_edits.get(&4).map(String::as_str), Some("Don 2"));
     assert_eq!(r.app.editor.track_edits.get(&1).map(String::as_str), Some("Don 2 - Tamil"));
     // "It's right as it is" is remembered.
     let other = r.app.suggestions()[0].clone();
     r.send(Message::KeepTag(other));
     assert!(r.app.suggestions().is_empty());
     let names = r.app.editor.changes().unwrap()[0].tracks.clone();
-    assert_eq!(names, [(1, "Don 2 - Tamil".to_string()), (2, "Don 2 - English".to_string())]);
+    assert_eq!(names, [(1, "Don 2 - Tamil".to_string()), (2, "Don 2 - English".to_string()), (4, "Don 2".to_string())]);
 }
 
 #[test]
