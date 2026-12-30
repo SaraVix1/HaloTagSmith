@@ -253,15 +253,17 @@ fn length(h: &[u8]) -> Option<usize> {
 /// The length of the AAC (ADTS) frame at `at` when one starts there and the
 /// next follows it.
 fn adts(data: &[u8], at: usize) -> Option<usize> {
-    let one = |i: usize| -> Option<usize> {
-        let h = data.get(i..i + 7)?;
-        let ok = h[0] == 0xff && h[1] & 0xf6 == 0xf0 && (h[2] >> 2) & 0xf < 13;
-        let len = ((h[3] as usize & 3) << 11) | (h[4] as usize) << 3 | (h[5] as usize) >> 5;
-        (ok && len >= 7).then_some(len)
-    };
+    let one = |i: usize| adts_length(data.get(i..i + 7)?);
     let len = one(at)?;
     one(at + len)?;
     Some(len)
+}
+
+/// The frame length in an ADTS header (7 bytes); `None` when it isn't one.
+pub(crate) fn adts_length(h: &[u8]) -> Option<usize> {
+    let ok = h[0] == 0xff && h[1] & 0xf6 == 0xf0 && (h[2] >> 2) & 0xf < 13;
+    let len = ((h[3] as usize & 3) << 11) | (h[4] as usize) << 3 | (h[5] as usize) >> 5;
+    (ok && len >= 7).then_some(len)
 }
 
 fn synchsafe(n: u64) -> [u8; 4] {

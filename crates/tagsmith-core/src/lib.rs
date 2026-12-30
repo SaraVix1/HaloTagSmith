@@ -18,6 +18,7 @@
 //! The files are the only store: every change is written into their tags and
 //! read back from them. (Only the names memory is kept apart, by the app.)
 
+mod aac;
 pub mod columns;
 pub mod crop;
 mod dates;

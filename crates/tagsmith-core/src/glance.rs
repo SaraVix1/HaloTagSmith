@@ -57,7 +57,7 @@ fn bytes<const N: usize>(f: &mut File, at: u64) -> Result<Option<[u8; N]>> {
 }
 
 /// Where the ID3v2 tags at the start end.
-fn id3(f: &mut File) -> Result<u64> {
+pub(crate) fn id3(f: &mut File) -> Result<u64> {
     let mut at = 0;
     while let Some(h) = bytes::<10>(f, at)?.filter(|h| &h[..3] == b"ID3") {
         let size = h[6..].iter().fold(0u64, |n, b| n << 7 | u64::from(b & 0x7f));
