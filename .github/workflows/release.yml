@@ -7,6 +7,10 @@ name: Release
 # - Manual run from dev: a preview, v<version>-preview.<run number>.
 # - Manual run from any other branch: a branch build (see "Create draft release").
 # - A pushed v* tag releases that tag.
+#
+# Each system's packages are in the release as soon as they are ready: the
+# first ones make it public, the others follow, and one that fails doesn't hold
+# up the rest ("Re-run failed jobs" adds it).
 on:
   push:
     branches: [main]
@@ -90,6 +94,7 @@ jobs:
       tag: ${{ steps.create-release.outputs.result && fromJSON(steps.create-release.outputs.result).tag }}
       matrix: ${{ steps.plan.outputs.result && toJSON(fromJSON(steps.plan.outputs.result).matrix) }}
       deb: ${{ steps.plan.outputs.result && fromJSON(steps.plan.outputs.result).deb }}
+      linux: ${{ steps.plan.outputs.result && toJSON(fromJSON(steps.plan.outputs.result).linux) }}
       desktop: ${{ steps.plan.outputs.result && fromJSON(steps.plan.outputs.result).desktop }}
       android: ${{ steps.plan.outputs.result && fromJSON(steps.plan.outputs.result).android }}
     steps:
@@ -115,13 +120,15 @@ jobs:
             // workflow_dispatch inputs arrive as booleans or 'true'/'false'.
             const on = (k) => (k in inputs ? String(inputs[k]) === 'true' : defaults[k])
             const include = []
+            // Its own job, as its packages are tested before they go out.
+            const linux = []
             // packages: [input, cargo-packager formats, label]; rpm has no
             // packager format and is flagged separately.
             // `container` runs the job in that image ('' = on the runner).
-            const add = (os, platform, packages, container = '') => {
+            const add = (os, platform, packages, container = '', to = include) => {
               const picked = packages.filter(([k]) => on(k))
               if (!picked.length) return
-              include.push({
+              to.push({
                 name: `${os} · ${picked.map(([, , label]) => label).join(' + ')}`,
                 slug: os.toLowerCase(),
                 platform,
@@ -141,19 +148,19 @@ jobs:
               ['linux_appimage', ['appimage'], 'AppImage'],
               ['linux_rpm', [], 'RPM'],
               ['linux_pacman', ['pacman'], 'Arch'],
-            ], 'debian:bookworm')
+            ], 'debian:bookworm', linux)
             // The .dmg is built from the .app bundle.
             add('macOS', 'macos-latest', [['macos_dmg', ['app', 'dmg'], 'Universal DMG']])
             // Android has its own job: one APK for each kind of processor.
             const android = [['android_arm64', 'arm64-v8a'], ['android_armv7', 'armeabi-v7a']]
               .filter(([k]) => on(k)).map(([, abi]) => abi).join(' ')
-            if (!include.length && !android) {
+            if (!include.length && !linux.length && !android) {
               core.setFailed('No packages selected — tick at least one package.')
               return
             }
-            core.info(`Building: ${include.map((e) => e.name).concat(android ? `Android · ${android}` : []).join(', ')}`)
+            core.info(`Building: ${[...include, ...linux].map((e) => e.name).concat(android ? `Android · ${android}` : []).join(', ')}`)
             // `deb` gates the Debian install test.
-            return { matrix: { include }, deb: on('linux_deb'), desktop: include.length > 0, android }
+            return { matrix: { include }, linux: { include: linux }, deb: on('linux_deb'), desktop: include.length + linux.length > 0, android }
       # What gets released:
       # - a v* tag push releases that tag;
       # - a push to main (or a manual run from it) releases the current
@@ -304,7 +311,7 @@ jobs:
   build:
     name: ${{ matrix.name }}
     needs: create-release
-    if: needs.create-release.outputs.desktop == 'true'
+    if: contains(needs.create-release.outputs.matrix, 'slug')
     strategy:
       fail-fast: false
       # Chosen in the "Plan packages" step: entries of
@@ -317,7 +324,7 @@ jobs:
     env:
       # AppImage tooling is itself an AppImage; containers have no FUSE.
       APPIMAGE_EXTRACT_AND_RUN: 1
-    steps:
+    steps: &build-steps
       # Before checkout, so checkout finds git (the image has none).
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
@@ -391,8 +398,6 @@ jobs:
         if: matrix.rpm
         run: cargo generate-rpm -p crates/tagsmith-app
 
-      # Packages go to the release in "Publish release", after the Debian
-      # install test — a failed build or test never reaches the release.
       - name: Collect packages
         shell: bash
         run: |
@@ -420,6 +425,26 @@ jobs:
           name: packages-${{ matrix.slug }}
           path: dist/*
           if-no-files-found: error
+
+      # Linux: after the Debian install test ("Release Linux packages").
+      - name: Add to the release
+        if: runner.os != 'Linux'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/add-to-release.sh "${{ needs.create-release.outputs.tag }}" "${{ needs.create-release.outputs.release_id }}" dist/*
+
+  build-linux:
+    name: ${{ matrix.name }}
+    needs: create-release
+    if: contains(needs.create-release.outputs.linux, 'slug')
+    strategy:
+      matrix: ${{ fromJSON(needs.create-release.outputs.linux) }}
+    runs-on: ${{ matrix.platform }}
+    container: ${{ matrix.container }}
+    env:
+      APPIMAGE_EXTRACT_AND_RUN: 1
+    steps: *build-steps
 
   # The APKs, signed with the key in the repo's secrets. Android installs an
   # update only over an app signed with the same key, so nothing else will do:
@@ -475,16 +500,19 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+      - name: Add to the release
+        if: steps.key.outputs.there == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/add-to-release.sh "${{ needs.create-release.outputs.tag }}" "${{ needs.create-release.outputs.release_id }}" dist/*
+
   # Install the .deb on a clean Debian 12 and 13 and launch it under Xvfb:
   # every dependency must resolve, every library load, and the app must
   # start without crashing.
-  # Runs even if another OS's build failed or never got a runner (macOS
-  # capacity): it only needs the Linux packages, and a failed Linux build
-  # fails it at the download step. Publishing still needs every build.
   test-debian:
     name: Test .deb · ${{ matrix.label }}
-    needs: [create-release, build]
-    if: ${{ !cancelled() && needs.create-release.outputs.deb == 'true' }}
+    needs: [create-release, build-linux]
+    if: needs.create-release.outputs.deb == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -531,42 +559,39 @@ jobs:
           cat tagsmith.log
           if [ "$code" != 124 ]; then echo "halo-tagsmith exited early with $code" >&2; exit 1; fi
 
-  publish-release:
-    name: Publish release
-    needs: [create-release, build, build-android, test-debian]
-    # A job is skipped when none of its packages was chosen (test-debian: no
-    # .deb); anything else failing (or cancelled) leaves the draft unpublished.
+  release-linux:
+    name: Release Linux packages
+    needs: [create-release, build-linux, test-debian]
+    # test-debian is skipped when no .deb was built.
     if: >-
-      !cancelled() && needs.create-release.result == 'success' &&
-      (needs.build.result == 'success' || needs.build-android.result == 'success') &&
-      (needs.build.result == 'success' || needs.build.result == 'skipped') &&
-      (needs.build-android.result == 'success' || needs.build-android.result == 'skipped') &&
+      !cancelled() && needs.build-linux.result == 'success' &&
       (needs.test-debian.result == 'success' || needs.test-debian.result == 'skipped')
     runs-on: ubuntu-latest
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
+      - uses: actions/checkout@v5
+
       - uses: actions/download-artifact@v7
         with:
-          pattern: packages-*
+          name: packages-linux
           path: dist
-          merge-multiple: true
 
-      - name: Upload packages
-        run: |
-          ls -la dist
-          gh release upload "${{ needs.create-release.outputs.tag }}" dist/* \
-            --repo "${{ github.repository }}" --clobber
+      - name: Add to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/add-to-release.sh "${{ needs.create-release.outputs.tag }}" "${{ needs.create-release.outputs.release_id }}" dist/*
 
-      - uses: actions/github-script@v8
-        with:
-          script: |
-            await github.rest.repos.updateRelease({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              release_id: ${{ needs.create-release.outputs.release_id }},
-              draft: false,
-            })
+  # Everything that was chosen is out. What follows a stable release waits for
+  # this.
+  publish-release:
+    name: Release complete
+    needs: [create-release, build, build-linux, build-android, test-debian, release-linux]
+    # A job is skipped when none of its packages was chosen.
+    if: >-
+      !cancelled() && needs.create-release.result == 'success' &&
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "All packages of ${{ needs.create-release.outputs.tag }} are in the release." >> "$GITHUB_STEP_SUMMARY"
 
   # Once a stable release vX.Y.Z is published, its previews are superseded:
   # delete each vX.Y.Z-preview.N release (drafts too) and tag whose commit is
