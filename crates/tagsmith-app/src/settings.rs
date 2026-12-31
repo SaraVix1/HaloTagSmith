@@ -59,6 +59,15 @@ pub fn covers_dir() -> PathBuf {
 
 /// Where video saves keep what is needed after a crash (see `video::recover`).
 pub fn journals_dir() -> PathBuf {
-    let base = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir);
-    base.join(APP).join("journals")
+    data_dir().join("journals")
+}
+
+/// What stays on this computer.
+pub fn data_dir() -> PathBuf {
+    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join(APP)
+}
+
+/// Where new versions of Tagsmith are loaded to.
+pub fn updates_dir() -> PathBuf {
+    dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join(APP).join("update")
 }

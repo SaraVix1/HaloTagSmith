@@ -297,7 +297,7 @@ search) are drawn for phone and tablet, for you to look at and change.
 3. A privacy policy page. Tagsmith keeps no account and sends nothing by itself,
    but the online lookups send names to Wikipedia, MusicBrainz and the cover
    sites. Also the Data safety form, which says the same.
-4. Build a signed **App Bundle** (`.aab`); use Play App Signing with an upload
+4. Build with `-Pstore=play`: Tagsmith must not update itself there. Build a signed **App Bundle** (`.aab`); use Play App Signing with an upload
    key that we keep safe.
 5. Target the API level Play currently requires for new apps.
 6. Release order:

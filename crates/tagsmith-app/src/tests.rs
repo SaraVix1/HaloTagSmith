@@ -1002,3 +1002,84 @@ fn seasons_and_episodes_come_from_file_names() {
     assert_eq!(r.app.editor.changes().unwrap()[0].rename, Some(r.path("A film [imdbid-tt0093603].wav")));
     assert_eq!(r.app.editor.file_title().as_deref(), Some("A film"));
 }
+
+#[test]
+fn a_new_version_waits_for_the_user() {
+    use crate::update::{Msg, Step};
+    use tagsmith_core::update::{Package, Update, Version};
+    let mut new = Update::default();
+    (new.tag, new.version, new.package) = ("v9.0.0".into(), Version::of_tag("v9.0.0").unwrap(), Package::AppImage);
+    let up = |m: Msg| Message::Update(m);
+    let mut r = Run::new();
+    r.send(up(Msg::Found(false, Err("no connection".into()))));
+    assert!(r.app.updates.new.is_none() && r.app.note.is_none(), "silent");
+    r.send(up(Msg::Found(false, Ok(Some(new.clone())))));
+    assert!(r.app.updates.new.is_some());
+
+    // Loaded while something is typed: ask first.
+    r.select(&["a.wav"]);
+    r.send(Message::Edit(Field::Title, "New".into()));
+    let file = r.path("none.AppImage");
+    r.send(up(Msg::Got(Ok(file.clone()))));
+    assert!(r.app.asking.is_some() && matches!(r.app.updates.step, Step::Loaded(_)));
+    r.send(Message::Stay);
+    assert!(r.app.editor.dirty() && matches!(r.app.updates.step, Step::Loaded(_)));
+    // (The tests don't run from an AppImage.)
+    r.send(up(Msg::Install(file)));
+    r.send(Message::DiscardAndGo);
+    assert!(r.app.note.as_ref().is_some_and(|n| n.1) && matches!(r.app.updates.step, Step::Offered));
+
+    // It stays when another folder is opened, and goes with "Later".
+    r.send(Message::Open(r.dir.path().into(), None));
+    assert!(r.app.updates.new.is_some());
+    r.send(up(Msg::Later));
+    r.send(up(Msg::Found(false, Ok(Some(new.clone())))));
+    assert!(r.app.updates.new.is_none());
+    r.send(up(Msg::Found(true, Ok(Some(new)))));
+    assert!(r.app.updates.new.is_some(), "asked for");
+
+    r.send(Message::Setting(Opt::PreviewUpdates(true)));
+    r.send(Message::Setting(Opt::LookForUpdates(false)));
+    let kept = Settings::parse(&r.app.settings.to_text());
+    assert!(kept.preview_updates && !kept.look_for_updates);
+    r.send(Message::Setting(Opt::Reset));
+    assert!(!r.app.settings.preview_updates && r.app.settings.look_for_updates);
+}
+
+/// The desktop finds a window's icon by the name of the menu entry.
+#[test]
+fn window_icon() {
+    let entry = include_str!("../assets/halo-tagsmith.desktop");
+    assert!(entry.lines().any(|l| l == format!("Icon={}", crate::APP_ID)));
+    assert!(include_str!("../Cargo.toml").contains(&format!("/usr/share/applications/{}.desktop", crate::APP_ID)));
+    assert!(crate::icon().is_some());
+}
+
+/// Started a second time, the open window gets its folder, and loses nothing.
+#[test]
+fn started_again() {
+    use crate::once::Call;
+    let version = format!("Halo Tagsmith {}", tagsmith_core::update::Version::this().label());
+    let mut r = Run::new();
+    let here = r.app.folder.clone();
+    r.select(&["a.wav"]);
+    r.send(Message::Edit(Field::Title, "New".into()));
+
+    let mut call = Call { version, ..Call::default() };
+    r.send(Message::StartedAgain(call.clone()));
+    call.folder = here.clone();
+    r.send(Message::StartedAgain(call.clone()));
+    assert!(r.app.editor.dirty() && r.app.asking.is_none() && r.app.note.is_none());
+
+    // Another folder: the edits come first.
+    let other = tempfile::tempdir().unwrap();
+    call.folder = Some(other.path().into());
+    r.send(Message::StartedAgain(call.clone()));
+    assert!(r.app.asking.is_some() && r.app.folder == here);
+    r.send(Message::DiscardAndGo);
+    assert_eq!(r.app.folder.as_deref(), Some(other.path()));
+
+    // Another version was installed meanwhile.
+    r.send(Message::StartedAgain(Call { version: "Halo Tagsmith 9".into(), ..Call::default() }));
+    assert!(r.app.note.as_ref().is_some_and(|n| n.0.starts_with("Halo Tagsmith 9 is installed")));
+}

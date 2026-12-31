@@ -37,6 +37,7 @@ import uniffi.tagsmith_ffi.Form
 import uniffi.tagsmith_ffi.Hint
 import uniffi.tagsmith_ffi.ImdbState
 import uniffi.tagsmith_ffi.NamesList
+import uniffi.tagsmith_ffi.NewVersion
 import uniffi.tagsmith_ffi.Options
 import uniffi.tagsmith_ffi.Overview
 import uniffi.tagsmith_ffi.RenameView
@@ -67,7 +68,8 @@ data class Shown(
     val saveCount: Int,
 )
 
-data class Busy(val label: String, val at: Working?)
+/** [stop]: ends it early, where that is possible. */
+data class Busy(val label: String, val at: Working?, val stop: (() -> Unit)? = null)
 
 /** The search for covers online. */
 data class Online(
@@ -116,6 +118,11 @@ data class Ui(
     val look: Look = Look.System,
     /** Unsaved changes are in the way of something: ask. */
     val asking: Boolean = false,
+    /** A newer version of the app. */
+    val newVersion: NewVersion? = null,
+    val looking: Boolean = false,
+    /** What came of a look the user asked for. */
+    val looked: String? = null,
 )
 
 class Model(application: Application) : AndroidViewModel(application) {
@@ -129,7 +136,7 @@ class Model(application: Application) : AndroidViewModel(application) {
     private var after: (() -> Unit)? = null
 
     init {
-        slow("Starting") {
+        slow("Starting", then = { lookForUpdate(asked = false) }) {
             app.folders.all().forEach { app.mount(it) }
             val all = it.recover()
             val bad = all.firstOrNull { r -> r.problem != null }
@@ -177,15 +184,15 @@ class Model(application: Application) : AndroidViewModel(application) {
     }
 
     /** One that reads or writes files, with a progress window. */
-    private fun slow(label: String, then: () -> Unit = {}, run: (Session) -> Unit) {
+    private fun slow(label: String, then: () -> Unit = {}, stop: (() -> Unit)? = null, run: (Session) -> Unit) {
         if (state.value.busy != null) return
-        state.update { it.copy(busy = Busy(label, null)) }
+        state.update { it.copy(busy = Busy(label, null, stop)) }
         viewModelScope.launch {
             val ticking = launch {
                 while (true) {
                     delay(200)
                     val at = withContext(Dispatchers.IO) { app.session.working() }
-                    state.update { it.copy(busy = Busy(label, at)) }
+                    state.update { it.copy(busy = Busy(label, at, stop)) }
                 }
             }
             val trouble = withContext(Dispatchers.IO) {
@@ -199,7 +206,7 @@ class Model(application: Application) : AndroidViewModel(application) {
             ticking.cancel()
             withContext(quick) { look(true) }
             state.update { it.copy(busy = null) }
-            if (trouble == null) then() else refused(trouble) { slow(label, then, run) }
+            if (trouble == null) then() else refused(trouble) { slow(label, then, stop, run) }
         }
     }
 
@@ -721,6 +728,45 @@ class Model(application: Application) : AndroidViewModel(application) {
             val opened = app.opened(state.value.type)
             state.update { it.copy(opened = opened) }
         }
+    }
+
+    // ── Newer versions ───────────────────────────────────────────────────────
+
+    /** Not where a store brings them. */
+    val updatesItself = app.updatesItself()
+
+    fun lookForUpdate(asked: Boolean) {
+        if (!updatesItself || state.value.looking) return
+        state.update { it.copy(looking = true, looked = null) }
+        viewModelScope.launch {
+            var said: String? = null
+            var found: NewVersion? = null
+            try {
+                found = withContext(Dispatchers.IO) { app.session.lookForUpdate(asked) }
+                said = found?.let { "${it.label} is out." } ?: "You have the newest version."
+            } catch (e: Trouble) {
+                said = e.message
+            }
+            state.update { it.copy(looking = false, looked = said.takeIf { asked }, newVersion = found) }
+        }
+    }
+
+    fun getUpdate() {
+        val v = state.value.newVersion ?: return
+        var apk = ""
+        slow("Downloading Halo Tagsmith ${v.label}", then = { if (!app.install(apk)) say("Can't open Android's installer.") }, stop = app.session::stopUpdate) {
+            apk = it.downloadUpdate(app.updateFolder().path)
+        }
+    }
+
+    fun whatsNew() {
+        val v = state.value.newVersion ?: return
+        if (!app.openPage(v.page)) say("There is no browser to open ${v.page}")
+    }
+
+    fun skipUpdate() {
+        state.update { it.copy(newVersion = null, looked = null) }
+        viewModelScope.launch(quick) { app.session.skipUpdate() }
     }
 
     // ── Saving ───────────────────────────────────────────────────────────────

@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import uniffi.tagsmith_ffi.FileType
 import uniffi.tagsmith_ffi.Options
 import uniffi.tagsmith_ffi.languages
+import uniffi.tagsmith_ffi.thisVersion
 
 enum class Look(val label: String) { System("Same as the phone"), Light("Light"), Dark("Dark") }
 
@@ -46,7 +47,7 @@ enum class Look(val label: String) { System("Same as the phone"), Light("Light")
 data class Settings(val options: Options, val folders: Map<FileType, Int>)
 
 @Composable
-fun SettingsPage(s: Settings, look: Look, version: String, model: Model, modifier: Modifier) = Box(modifier, Alignment.TopCenter) {
+fun SettingsPage(s: Settings, look: Look, ui: Ui, model: Model, modifier: Modifier) = Box(modifier, Alignment.TopCenter) {
     val o = s.options
     var resetting by remember { mutableStateOf(false) }
     Column(Modifier.widthIn(max = 640.dp).fillMaxSize()) {
@@ -143,8 +144,20 @@ fun SettingsPage(s: Settings, look: Look, version: String, model: Model, modifie
                     }
                 }
             }
+            if (model.updatesItself) Section("Updates", "New versions come from Tagsmith's page on GitHub. Nothing about you or your files is sent.") {
+                OnOff("Look for new versions", "When Tagsmith starts, at most once a day. Nothing is installed before you say so.", o.lookForUpdates) {
+                    model.setOptions(o.copy(lookForUpdates = it))
+                }
+                OnOff("Offer previews too", "Versions for testing, before they are stable.", o.previewUpdates) { model.setOptions(o.copy(previewUpdates = it)) }
+                Row(Modifier.padding(bottom = 6.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                    LineBtn("Check now", enabled = !ui.looking) { model.lookForUpdate(asked = true) }
+                    val said = if (ui.looking) "Looking…" else ui.looked
+                    if (said != null) Quiet(said)
+                }
+                ui.newVersion?.let { UpdateNotice(it, model) }
+            }
             Section("About") {
-                Text("Halo Tagsmith $version")
+                Text("Halo Tagsmith ${thisVersion()}")
                 Quiet("Edits the tags of music, audiobooks and videos.")
             }
             LineBtn(if (resetting) "Tap again to reset" else "Reset to defaults", Modifier.fillMaxWidth().padding(vertical = 16.dp), Icons.Undo) {

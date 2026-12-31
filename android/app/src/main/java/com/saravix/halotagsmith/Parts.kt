@@ -190,7 +190,11 @@ fun Dialogs(ui: Ui, model: Model) {
             ) {
                 Text(b.label, style = MaterialTheme.typography.titleMedium)
                 val at = b.at?.takeIf { it.total > 0u }
-                if (at == null) {
+                val load = b.at?.takeIf { it.total == 0uL && it.bytesTotal > 0u }
+                if (load != null) {
+                    LinearProgressIndicator({ (load.bytes.toFloat() / load.bytesTotal.toFloat()).coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
+                    Text("%.1f of %.1f MB".format(load.bytes.toFloat() / 1e6f, load.bytesTotal.toFloat() / 1e6f), color = quiet)
+                } else if (at == null) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                     val found = b.at?.found ?: 0u
                     if (found > 0u) Text("%,d files found".format(found.toLong()), color = quiet)
@@ -201,6 +205,7 @@ fun Dialogs(ui: Ui, model: Model) {
                     val percent = at.done * 100u / at.total
                     Text("%,d of %,d files · %d%%".format(at.done.toLong(), at.total.toLong(), percent.toLong()), color = quiet)
                 }
+                b.stop?.let { stop -> TextButton(stop, Modifier.align(Alignment.End)) { Text("Cancel") } }
             }
         }
     }

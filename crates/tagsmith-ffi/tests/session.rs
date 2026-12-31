@@ -404,3 +404,27 @@ fn separators_and_real_folder_names() {
     s.set_split("x".into(), false).unwrap();
     assert_eq!(s.options().name_separator, ";");
 }
+
+/// (Without asking GitHub: a build of one's own doesn't look by itself.)
+#[test]
+fn updates_are_a_choice() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |n: &str| dir.path().join(n).to_string_lossy().into_owned();
+    let own = || AppFolders { files: at("files"), cache: at("cache") };
+    let s = Session::new(own());
+    assert!(this_version().contains(" ("));
+    let o = s.options();
+    assert!(o.look_for_updates && !o.preview_updates);
+    s.set_options(Options { look_for_updates: false, preview_updates: true, ..o });
+    assert!(s.look_for_update(false).unwrap().is_none());
+    assert!(matches!(s.download_update(at("cache/tagsmith-update")), Err(Trouble::Say { .. })));
+    s.skip_update();
+
+    let o = Session::new(own()).options();
+    assert!(!o.look_for_updates && o.preview_updates, "kept");
+    // What was loaded is gone at the next start.
+    std::fs::create_dir_all(at("cache/tagsmith-update")).unwrap();
+    std::fs::write(at("cache/tagsmith-update/a.apk"), "x").unwrap();
+    prepare(own());
+    assert!(!dir.path().join("cache/tagsmith-update").exists());
+}

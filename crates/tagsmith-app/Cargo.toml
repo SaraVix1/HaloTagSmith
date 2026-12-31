@@ -20,6 +20,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 tokio = { version = "1", features = ["rt"] }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 dirs = "5"
+tempfile = "3"
 # Listening to the file being edited. (No decoder for Opus.)
 rodio = { version = "0.23", default-features = false, features = [
     "playback",
@@ -35,8 +36,11 @@ rodio = { version = "0.23", default-features = false, features = [
     "symphonia-alac",
 ] }
 
-[dev-dependencies]
-tempfile = "3"
+# Bringing the window to the front on Wayland; winit uses these too.
+[target.'cfg(target_os = "linux")'.dependencies]
+raw-window-handle = "0.6"
+wayland-client = { version = "0.31", features = ["system"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
 # ── Installers (cargo-packager) ───────────────────────────────────────────────
 # `cargo install cargo-packager --locked`, then from the repo root:
@@ -75,6 +79,7 @@ license = "GPL-3.0-or-later"
 auto-req = "disabled"
 assets = [
     { source = "target/release/halo-tagsmith", dest = "/usr/bin/halo-tagsmith", mode = "755" },
+    { source = "assets/halo-tagsmith.desktop", dest = "/usr/share/applications/halo-tagsmith.desktop", mode = "644" },
     { source = "assets/icons/256x256.png", dest = "/usr/share/icons/hicolor/256x256/apps/halo-tagsmith.png", mode = "644" },
     { source = "assets/icons/icon.svg", dest = "/usr/share/icons/hicolor/scalable/apps/halo-tagsmith.svg", mode = "644" },
 ]
