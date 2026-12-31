@@ -6,6 +6,8 @@ Add a line under the top heading (the version `dev` carries) with every change a
 
 ## 0.1.3
 
+- The app icon is redrawn, on the desktop and on Android: a shorter flag on the note, a price tag in one line with its stem, and three thicker blue lines.
+
 ## 0.1.2
 
 - Tagsmith updates itself, on the desktop and on Android. When a new version is out, a bar offers it: what is new, update, or later. Nothing is installed before you say so. New versions come from Tagsmith's page on GitHub, and every download is checked. The Windows setup and the AppImage are replaced and started again; for the `.msi`, `.deb`, `.rpm` and on Android the system's installer opens; on macOS the download page.
