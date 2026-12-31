@@ -13,6 +13,7 @@
 //! - [`online`]: covers and posters; [`crop`]: the part of one to keep.
 //! - [`known`]: the names seen so far, for typing; [`suggest`]: tags that look
 //!   wrong.
+//! - [`update`]: newer versions of the app itself.
 //! - [`mode`], [`names`], [`settings`]: shared pieces.
 //!
 //! The files are the only store: every change is written into their tags and
@@ -37,6 +38,7 @@ pub mod settings;
 pub mod storage;
 pub mod suggest;
 mod trouble;
+pub mod update;
 pub mod video;
 #[cfg(feature = "desktop")]
 pub mod watch;

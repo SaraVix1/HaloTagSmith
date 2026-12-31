@@ -10,6 +10,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -31,7 +32,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -106,27 +106,35 @@ private fun Tagsmith(ui: Ui, model: Model) {
             KnownPage(ui.known, ui.checking, if (ui.shown == null) null else ui.folder?.name, model, full)
         } else if (ui.settings != null) {
             BackHandler { model.closeSettings() }
-            SettingsPage(ui.settings, ui.look, version(), model, full)
+            SettingsPage(ui.settings, ui.look, ui, model, full)
         } else if (online != null) {
             BackHandler { model.backFromCovers() }
             CoverPage(online, ui.type, model, Modifier.fillMaxSize())
-        } else when (page) {
-            Page.Start -> StartPage(model)
-            Page.Folders -> FoldersPage(ui, model)
-            Page.Files -> if (shown != null) {
-                Row(Modifier.fillMaxSize()) {
-                    if (panes == 3) {
-                        NamesPane(shown, ui.fresh, model, Modifier.width(namesWidth).fillMaxHeight())
-                        VerticalDivider()
+        } else Column(full) {
+            // Not over a file being edited.
+            if (page != Page.Edit) ui.newVersion?.let {
+                UpdateNotice(it, model, Modifier.align(Alignment.CenterHorizontally).padding(horizontal = 16.dp, vertical = 8.dp))
+            }
+            Box(Modifier.weight(1f)) {
+                when (page) {
+                    Page.Start -> StartPage(model)
+                    Page.Folders -> FoldersPage(ui, model)
+                    Page.Files -> if (shown != null) {
+                        Row(Modifier.fillMaxSize()) {
+                            if (panes == 3) {
+                                NamesPane(shown, ui.fresh, model, Modifier.width(namesWidth).fillMaxHeight())
+                                VerticalDivider()
+                            }
+                            FilesPage(ui, shown, model, panes, Modifier.weight(1f))
+                            if (panes > 1) {
+                                VerticalDivider()
+                                EditPage(ui, shown, model, alone = false, Modifier.width(formWidth).fillMaxHeight())
+                            }
+                        }
                     }
-                    FilesPage(ui, shown, model, panes, Modifier.weight(1f))
-                    if (panes > 1) {
-                        VerticalDivider()
-                        EditPage(ui, shown, model, alone = false, Modifier.width(formWidth).fillMaxHeight())
-                    }
+                    Page.Edit -> if (shown != null) EditPage(ui, shown, model, alone = true, Modifier.fillMaxSize())
                 }
             }
-            Page.Edit -> if (shown != null) EditPage(ui, shown, model, alone = true, Modifier.fillMaxSize())
         }
         Notes(ui, model, Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp))
     }
@@ -144,10 +152,4 @@ private fun Notes(ui: Ui, model: Model, modifier: Modifier) {
         if (r == SnackbarResult.ActionPerformed) model.undo()
     }
     Box(modifier) { SnackbarHost(host) }
-}
-
-@Composable
-private fun version(): String {
-    val c = LocalContext.current
-    return remember { c.packageManager.getPackageInfo(c.packageName, 0).versionName.orEmpty() }
 }

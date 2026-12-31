@@ -16,6 +16,7 @@ use tagsmith_core::episode::{Fill, Titles};
 use tagsmith_core::mode::{Mode, Shared};
 use tagsmith_core::online::{self, Choice};
 use tagsmith_core::rename::Renaming;
+use tagsmith_core::update::{Package, Version};
 use tagsmith_core::video::{size, Numbers};
 use tagsmith_core::{names, Field, Kind};
 
@@ -23,6 +24,7 @@ use crate::app::{folder_name, App, Cropping, Message, Online, Opt, Typing};
 use crate::crop;
 use crate::form::{filters, FieldChoice};
 use crate::icons::{icon, Icon};
+use crate::update::{Msg, Step};
 use crate::theme::{self, BODY, SMALL, TITLE};
 
 const NAMES_W: f32 = 270.0;
@@ -45,7 +47,7 @@ pub fn view(app: &App) -> El<'_> {
         (Some(_), Some(j)) if app.editor.entries.is_empty() && !j.quiet => center(muted("Reading tags…")).into(),
         _ => row![names_pane(app), files_pane(app), form_pane(app)].into(),
     };
-    let base = column![top_bar(app), container(page).height(Length::Fill), status_bar(app)];
+    let base = column![top_bar(app)].push(update_bar(app)).push(container(page).height(Length::Fill)).push(status_bar(app));
     let mut layers = stack![base];
     if app.asking.is_some() {
         layers = layers.push(unsaved_dialog());
@@ -183,6 +185,39 @@ fn top_bar(app: &App) -> El<'_> {
         tooltip::Position::Bottom,
     ));
     container(bar).width(Length::Fill).style(theme::sidebar).into()
+}
+
+/// A newer version of Tagsmith is out, or on its way.
+fn update_bar(app: &App) -> Option<El<'_>> {
+    let new = app.updates.new.as_ref()?;
+    let name = format!("Halo Tagsmith {}", new.version.label());
+    let press = |label: &'static str, m: Msg| label_button(None, label).on_press(Message::Update(m));
+    let mut bar = Row::new().spacing(8).align_y(Alignment::Center).padding([6, 12]);
+    bar = bar.push(icon(Icon::Sparkles, 14.0).color(theme::t().primary));
+    bar = match &app.updates.step {
+        Step::Offered => {
+            let get = if new.package == Package::Page { "Download page" } else { "Update" };
+            bar.push(line(format!("{name} is out"), BODY).width(Length::Fill))
+                .push(press("What's new", Msg::WhatsNew).style(theme::btn_ghost))
+                .push(press("Later", Msg::Later).style(theme::btn_ghost))
+                .push(press(get, Msg::Get).style(theme::btn_primary))
+        }
+        Step::Loading(p, _) => {
+            let (done, of) = (p.bytes.load(Ordering::Relaxed), p.bytes_total.load(Ordering::Relaxed).max(1));
+            let mb = |b: u64| b as f64 / 1e6;
+            bar.push(line(format!("Downloading {name}: {:.1} of {:.1} MB", mb(done), mb(of)), BODY))
+                .push(container(progress_bar(0.0..=1.0, done as f32 / of as f32).girth(4)).width(Length::Fill))
+                .push(press("Cancel", Msg::Stop).style(theme::btn_ghost))
+        }
+        Step::Loaded(file) => bar
+            .push(line(format!("{name} is ready to be installed"), BODY).width(Length::Fill))
+            .push(press("Later", Msg::Later).style(theme::btn_ghost))
+            .push(press("Install", Msg::Install(file.clone())).style(theme::btn_primary)),
+        Step::Restart => bar
+            .push(line(format!("{name} is installed. It is used from the next start."), BODY).width(Length::Fill))
+            .push(press("Restart now", Msg::Restart).style(theme::btn_primary)),
+    };
+    Some(container(bar).width(Length::Fill).style(theme::muted_box(0.5, 0.0)).into())
 }
 
 fn status_bar(app: &App) -> El<'_> {
@@ -533,11 +568,34 @@ fn settings_page(app: &App) -> El<'_> {
         ));
     }
 
+    col = col.push(section("Updates", "New versions come from Tagsmith's page on GitHub. Nothing about you or your files is sent."));
+    col = col.push(setting(
+        "Look for new versions",
+        "When Tagsmith starts, at most once a day. Nothing is installed before you say so.",
+        switch(s.look_for_updates, Opt::LookForUpdates),
+    ));
+    col = col.push(setting(
+        "Offer previews too",
+        "Versions for testing, before they are stable.",
+        switch(s.preview_updates, Opt::PreviewUpdates),
+    ));
+    let said = match (&app.updates.said, app.updates.looking) {
+        (_, true) => "Looking…",
+        (Some(s), _) => s.as_str(),
+        _ => "",
+    };
+    let look = label_button(None, "Check now").style(theme::btn_outline);
+    col = col.push(setting(
+        "Look now",
+        said,
+        look.on_press_maybe((!app.updates.looking).then_some(Message::Update(Msg::Look(true)))),
+    ));
+
     col = col.push(section("About", ""));
     col = col.push(setting(
         "Halo Tagsmith",
         "Edits the tags of music, audiobooks and videos.",
-        muted(format!("Version {}", env!("CARGO_PKG_VERSION"))),
+        muted(format!("Version {}", Version::this().label())),
     ));
 
     let body = container(col.spacing(8).padding(Padding::from([16.0, 24.0]).bottom(32.0))).max_width(860);

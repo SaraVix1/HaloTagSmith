@@ -20,6 +20,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 tokio = { version = "1", features = ["rt"] }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 dirs = "5"
+tempfile = "3"
 # Listening to the file being edited. (No decoder for Opus.)
 rodio = { version = "0.23", default-features = false, features = [
     "playback",
@@ -34,9 +35,6 @@ rodio = { version = "0.23", default-features = false, features = [
     "symphonia-aac",
     "symphonia-alac",
 ] }
-
-[dev-dependencies]
-tempfile = "3"
 
 # ── Installers (cargo-packager) ───────────────────────────────────────────────
 # `cargo install cargo-packager --locked`, then from the repo root:

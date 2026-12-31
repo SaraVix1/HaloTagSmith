@@ -13,6 +13,7 @@ mod settings;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod update;
 mod view;
 
 use app::{App, Message};
@@ -25,7 +26,9 @@ fn main() -> iced::Result {
         app.known = settings::load_names();
         app.recover();
         let open = folder.clone().map(|f| std::path::absolute(&f).unwrap_or(f));
-        (app, open.map_or(iced::Task::none(), |f| iced::Task::done(Message::Open(f, None))))
+        let open = open.map_or(iced::Task::none(), |f| iced::Task::done(Message::Open(f, None)));
+        let look = iced::Task::done(Message::Update(update::Msg::Look(false)));
+        (app, iced::Task::batch([open, look]))
     };
     let mut a = iced::application(boot, App::update, view::view)
         .title(App::title)

@@ -14,8 +14,8 @@
         # `## 0.1.8` becomes the released text
 
 The version lives once in the root Cargo.toml (`[workspace.package]`); the
-workspace crates (`halo-tagsmith`) inherit it, and their entries in
-Cargo.lock are updated to match. CHANGELOG.md gets an empty `## <version>`
+workspace crates (`crates/*`) inherit it, and their entries in Cargo.lock
+are updated to match. CHANGELOG.md gets an empty `## <version>`
 heading on top for the new version's notes, unless it has one. Edits are plain
 text replacements so each file keeps its formatting. Prints the new version on
 stdout.
@@ -35,6 +35,12 @@ def current() -> str:
     if not m:
         sys.exit("version not found in [workspace.package] of Cargo.toml")
     return m.group(2)
+
+
+def members() -> list[str]:
+    """The names of the workspace's crates."""
+    tomls = sorted((ROOT / "crates").glob("*/Cargo.toml"))
+    return [re.search(r'^name = "([^"]+)"', t.read_text(encoding="utf-8"), re.M).group(1) for t in tomls]
 
 
 def patch_bump(v: str) -> str:
@@ -150,7 +156,7 @@ def main() -> None:
 
     lock = ROOT / "Cargo.lock"
     text = lock.read_text(encoding="utf-8")
-    for name in ("halo-tagsmith",):
+    for name in members():
         pat = re.compile(r'(\[\[package\]\]\r?\nname = "' + re.escape(name) + r'"\r?\nversion = ")[^"]+(")')
         if not pat.search(text):
             sys.exit(f"{name} not found in Cargo.lock")

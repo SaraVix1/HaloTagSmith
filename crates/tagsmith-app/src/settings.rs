@@ -62,3 +62,8 @@ pub fn journals_dir() -> PathBuf {
     let base = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir);
     base.join(APP).join("journals")
 }
+
+/// Where new versions of Tagsmith are loaded to.
+pub fn updates_dir() -> PathBuf {
+    dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join(APP).join("update")
+}

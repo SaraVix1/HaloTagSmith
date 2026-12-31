@@ -459,7 +459,7 @@ fn ranked(mut found: Vec<Found>, title: &str, year: &str) -> Vec<Found> {
 // ── Requests ──────────────────────────────────────────────────────────────────
 
 /// MusicBrainz and Wikipedia ask apps to say who they are.
-const AGENT: &str = if cfg!(test) {
+pub(crate) const AGENT: &str = if cfg!(test) {
     "cover-search/0.1"
 } else {
     concat!("HaloTagsmith/", env!("CARGO_PKG_VERSION"), " ( https://github.com/SaraVix1/HaloTagSmith )")
@@ -491,7 +491,7 @@ fn call_waiting(r: ureq::Request, most: u64) -> Result<ureq::Response, String> {
     })
 }
 
-fn json(url: &str, query: &[(&str, &str)]) -> Result<Json, String> {
+pub(crate) fn json(url: &str, query: &[(&str, &str)]) -> Result<Json, String> {
     let r = query.iter().fold(request(url), |r, (k, v)| r.query(k, v));
     call(r)?.into_json().map_err(|_| "an answer that makes no sense".into())
 }

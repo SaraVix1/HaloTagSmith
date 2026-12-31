@@ -11,7 +11,7 @@ mod types;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,7 @@ use tagsmith_core::rename::Renaming;
 use tagsmith_core::settings::Settings;
 use tagsmith_core::suggest::Suggestion;
 use tagsmith_core::video::{self, SaveMode};
+use tagsmith_core::update::{self, Update};
 use tagsmith_core::{mend, names, storage, Field, Value};
 
 pub use access::*;
@@ -52,6 +53,8 @@ struct Inner {
     /// Other spellings found online, not answered yet.
     spelt: Vec<Spelt>,
     progress: Arc<Progress>,
+    /// The version offered to the user.
+    update: Option<Update>,
 }
 
 /// The open folder, the settings and the names memory.
@@ -64,6 +67,7 @@ pub struct Session {
     check: AtomicU64,
     /// Counts up when a cover still loading isn't wanted any more.
     loading: AtomicU64,
+    stop_update: AtomicBool,
     files: PathBuf,
 }
 
@@ -308,6 +312,12 @@ pub fn languages() -> Vec<String> {
     Language::ALL.iter().map(Language::to_string).collect()
 }
 
+/// This version, for the user: "0.1.2 (Stable)".
+#[uniffi::export]
+pub fn this_version() -> String {
+    update::Version::this().label()
+}
+
 /// Tell Rust where temporary files go. Once, before anything else.
 #[uniffi::export]
 pub fn prepare(folders: AppFolders) {
@@ -317,6 +327,8 @@ pub fn prepare(folders: AppFolders) {
     for old in std::fs::read_dir(&folders.cache).into_iter().flatten().flatten() {
         if old.file_name().to_string_lossy().starts_with("tagsmith") {
             let _ = std::fs::remove_file(old.path());
+            // (A new version that was loaded.)
+            let _ = std::fs::remove_dir_all(old.path());
         }
     }
 }
@@ -342,11 +354,12 @@ impl Session {
             renaming: None,
             spelt: Vec::new(),
             progress: Arc::default(),
+            update: None,
         };
         // Until the user chooses: a second copy of a film rarely fits on a phone.
         inner.settings.video_direct |= !files.join("settings.json").exists();
         inner.use_settings();
-        Arc::new(Session { inner: Mutex::new(inner), work: Mutex::new(()), check: AtomicU64::new(0), loading: AtomicU64::new(0), files })
+        Arc::new(Session { inner: Mutex::new(inner), work: Mutex::new(()), check: AtomicU64::new(0), loading: AtomicU64::new(0), stop_update: AtomicBool::new(false), files })
     }
 
     /// Reach a picked folder under the made-up path `under` ("/picked/3"), the
@@ -1302,6 +1315,8 @@ impl Session {
             imdb_in_name: s.imdb_in_name,
             tmdb_key: s.tmdb_key.clone(),
             volume: s.volume.unwrap_or(1.0),
+            look_for_updates: s.look_for_updates,
+            preview_updates: s.preview_updates,
         }
     }
 
@@ -1329,6 +1344,10 @@ impl Session {
         s.imdb_in_name = o.imdb_in_name;
         s.tmdb_key = o.tmdb_key.trim().into();
         s.volume = Some(o.volume.clamp(0.0, 1.0));
+        s.look_for_updates = o.look_for_updates;
+        if s.preview_updates != o.preview_updates {
+            (s.preview_updates, s.last_look) = (o.preview_updates, 0);
+        }
         self.settings_changed(i);
     }
 
@@ -1338,6 +1357,57 @@ impl Session {
         i.settings.reset();
         i.settings.video_direct = true;
         self.settings_changed(i);
+    }
+
+    // ── Newer versions ────────────────────────────────────────────────────────
+
+    /// A newer version of the app, if there is one. When the user didn't ask,
+    /// it looks once a day at most, if that is wanted. Slow.
+    pub fn look_for_update(&self, asked: bool) -> Res<Option<NewVersion>> {
+        let previews = {
+            let i = self.lock();
+            if !asked && !update::due(&i.settings) {
+                return Ok(None);
+            }
+            i.settings.preview_updates
+        };
+        let result = update::look(update::Package::Apk, previews);
+        let mut i = self.lock();
+        let found = update::found(&mut i.settings, asked, result).map_err(|e| format!("Can't look for new versions: {e}."))?;
+        self.keep_settings(&i);
+        i.update = found;
+        Ok(i.update.as_ref().map(|u| NewVersion { label: u.version.label(), page: u.page() }))
+    }
+
+    /// Load the version that was found into `folder`, which is emptied first.
+    /// Returns the APK. Slow; `working` tells the bytes.
+    pub fn download_update(&self, folder: String) -> Res<String> {
+        let _alone = self.working_alone();
+        let (new, progress) = {
+            let mut i = self.lock();
+            // Android closes the app to replace it.
+            if i.editor.dirty() {
+                return Err(Trouble::Unsaved);
+            }
+            i.progress = Arc::default();
+            (i.update.clone().ok_or("There is no new version.")?, i.progress.clone())
+        };
+        self.stop_update.store(false, Ordering::Relaxed);
+        let _ = std::fs::remove_dir_all(&folder);
+        Ok(text(&update::download(&new, Path::new(&folder), &progress, &self.stop_update)?))
+    }
+
+    pub fn stop_update(&self) {
+        self.stop_update.store(true, Ordering::Relaxed);
+    }
+
+    /// The user doesn't want the version that was found.
+    pub fn skip_update(&self) {
+        let mut i = self.lock();
+        if let Some(u) = i.update.take() {
+            i.settings.skipped_version = u.tag;
+            self.keep_settings(&i);
+        }
     }
 
     /// Folders opened before, newest first.
