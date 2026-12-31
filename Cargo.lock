@@ -1615,7 +1615,7 @@ dependencies = [
 
 [[package]]
 name = "halo-tagsmith"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "dirs",
  "iced",
@@ -4240,7 +4240,7 @@ dependencies = [
 
 [[package]]
 name = "tagsmith-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "fs4",
  "halo-tags",
@@ -4257,7 +4257,7 @@ dependencies = [
 
 [[package]]
 name = "tagsmith-ffi"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "serde",
  "serde_json",
