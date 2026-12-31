@@ -1,6 +1,6 @@
 [package]
 name = "halo-tagsmith"
-description = "Halo Tagsmith — a tag editor for music and audiobooks"
+description = "Halo Tagsmith — a tag editor for music, audiobooks and videos"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
@@ -12,7 +12,31 @@ name = "halo-tagsmith"
 path = "src/main.rs"
 
 [dependencies]
-iced = { version = "0.14" }
+tagsmith-core = { path = "../tagsmith-core" }
+iced = { version = "0.14", features = ["advanced", "tokio", "image-without-codecs", "canvas"] }
+# The picture formats found in tags; iced's `image` feature would build every
+# codec, AV1 encoder included.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
+tokio = { version = "1", features = ["rt"] }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+dirs = "5"
+# Listening to the file being edited. (No decoder for Opus.)
+rodio = { version = "0.23", default-features = false, features = [
+    "playback",
+    "symphonia-mp3",
+    "symphonia-flac",
+    "symphonia-wav",
+    "symphonia-pcm",
+    "symphonia-aiff",
+    "symphonia-ogg",
+    "symphonia-vorbis",
+    "symphonia-isomp4",
+    "symphonia-aac",
+    "symphonia-alac",
+] }
+
+[dev-dependencies]
+tempfile = "3"
 
 # ── Installers (cargo-packager) ───────────────────────────────────────────────
 # `cargo install cargo-packager --locked`, then from the repo root:
@@ -22,7 +46,7 @@ productName = "Halo Tagsmith"
 identifier = "com.saravix.halotagsmith"
 publisher = "Saravix"
 category = "Music"
-description = "A tag editor for music and audiobooks"
+description = "A tag editor for music, audiobooks and videos"
 binaries = [{ path = "halo-tagsmith", main = true }]
 icons = [
     "assets/icons/32x32.png",
@@ -38,7 +62,7 @@ formats = ["nsis", "wix", "deb", "appimage", "dmg", "app"]
 # to check every dependency resolves on both releases. winit opens the X11 /
 # Wayland libraries at runtime (dlopen), so ldd doesn't see them: list them here.
 [package.metadata.packager.deb]
-depends = ["libc6 (>= 2.36)", "libx11-6", "libx11-xcb1", "libxcursor1", "libxi6", "libxkbcommon-x11-0", "libwayland-client0"]
+depends = ["libc6 (>= 2.36)", "libasound2t64 | libasound2", "libx11-6", "libx11-xcb1", "libxcursor1", "libxi6", "libxkbcommon-x11-0", "libwayland-client0"]
 
 [package.metadata.packager.nsis]
 installMode = "currentUser"
@@ -46,16 +70,18 @@ installMode = "currentUser"
 # ── RPM (cargo-generate-rpm; cargo-packager has no rpm format) ────────────────
 [package.metadata.generate-rpm]
 name = "halo-tagsmith"
-summary = "Halo Tagsmith — a tag editor for music and audiobooks"
+summary = "Halo Tagsmith — a tag editor for music, audiobooks and videos"
 license = "GPL-3.0-or-later"
 auto-req = "disabled"
 assets = [
     { source = "target/release/halo-tagsmith", dest = "/usr/bin/halo-tagsmith", mode = "755" },
     { source = "assets/icons/256x256.png", dest = "/usr/share/icons/hicolor/256x256/apps/halo-tagsmith.png", mode = "644" },
+    { source = "assets/icons/icon.svg", dest = "/usr/share/icons/hicolor/scalable/apps/halo-tagsmith.svg", mode = "644" },
 ]
 
 # Opened at runtime (dlopen), so rpm's auto-req couldn't find them anyway.
 [package.metadata.generate-rpm.requires]
+"libasound.so.2()(64bit)" = "*"
 "libX11.so.6()(64bit)" = "*"
 "libX11-xcb.so.1()(64bit)" = "*"
 "libXcursor.so.1()(64bit)" = "*"

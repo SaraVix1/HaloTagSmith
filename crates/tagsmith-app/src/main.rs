@@ -1,29 +1,47 @@
-//! Halo Tagsmith — placeholder window. The real editor comes next.
+//! Halo Tagsmith: a tag editor for music, audiobooks and videos.
 
-use iced::widget::{center, column, text};
-use iced::{Element, Theme};
+// No console window next to the app on Windows.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod app;
+mod crop;
+mod form;
+mod icons;
+mod player;
+mod pointer;
+mod settings;
+#[cfg(test)]
+mod tests;
+mod theme;
+mod view;
+
+use app::{App, Message};
 
 fn main() -> iced::Result {
-    iced::application(|| (), update, view)
-        .title("Halo Tagsmith")
-        .theme(|_: &()| Theme::Dark)
-        .run()
-}
-
-#[derive(Debug, Clone)]
-enum Message {}
-
-fn update(_: &mut (), message: Message) {
-    match message {}
-}
-
-fn view(_: &()) -> Element<'_, Message> {
-    center(
-        column![
-            text("Halo Tagsmith").size(32),
-            text(format!("v{} — coming soon", env!("CARGO_PKG_VERSION"))),
-        ]
-        .spacing(8),
-    )
-    .into()
+    // `halo-tagsmith <folder>` opens that folder.
+    let folder = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    let boot = move || {
+        let mut app = App::new(settings::load());
+        app.known = settings::load_names();
+        app.recover();
+        let open = folder.clone().map(|f| std::path::absolute(&f).unwrap_or(f));
+        (app, open.map_or(iced::Task::none(), |f| iced::Task::done(Message::Open(f, None))))
+    };
+    let mut a = iced::application(boot, App::update, view::view)
+        .title(App::title)
+        .theme(|_: &App| theme::iced_theme())
+        .subscription(App::subscription)
+        .default_font(theme::SANS)
+        .window(iced::window::Settings {
+            size: iced::Size::new(1280.0, 800.0),
+            // `Message::CloseWindow` decides: there may be unsaved edits, or
+            // files being written. (Set here: `window` replaces all settings.)
+            exit_on_close_request: false,
+            min_size: Some(iced::Size::new(960.0, 600.0)),
+            ..Default::default()
+        });
+    for f in theme::FONT_BYTES {
+        a = a.font(f);
+    }
+    a.run()
 }

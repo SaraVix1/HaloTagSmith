@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- crates/tagsmith-app/assets/icons/icon.svg -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="0.155" android:scaleY="0.155" android:translateX="14.32" android:translateY="10.91">
+        <!-- Whole lines, their right part over them: side by side, a gap shows. -->
+        <path android:fillColor="#3BB4F2" android:pathData="M94,142H294A20,20 0 0 1 294,182H94A20,20 0 0 1 94,142ZM94,218H294A20,20 0 0 1 294,258H94A20,20 0 0 1 94,218ZM94,294H204A20,20 0 0 1 204,334H94A20,20 0 0 1 94,294Z" />
+        <path android:fillColor="#3A97E0" android:pathData="M194,142H294A20,20 0 0 1 294,182H194ZM194,218H294A20,20 0 0 1 294,258H194ZM194,294H204A20,20 0 0 1 204,334H194Z" />
+        <path android:fillColor="#F2577D" android:pathData="M360,330V154Q360,142 372,142H436Q448,142 448,154V172Q448,184 436,184H392V330Z" />
+        <!-- The tag with a real hole, and its rounded edge: apart, or the hole would get an edge too. -->
+        <path android:fillColor="#F2577D" android:fillType="evenOdd" android:pathData="M258,362L298,310H392V414H298ZM286,362A14,14 0 1 0 314,362A14,14 0 1 0 286,362Z" />
+        <path android:strokeColor="#F2577D" android:strokeWidth="22" android:strokeLineJoin="round" android:pathData="M258,362L298,310H392V414H298Z" />
+    </group>
+</vector>

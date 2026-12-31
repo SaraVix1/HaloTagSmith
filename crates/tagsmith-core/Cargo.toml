@@ -1,0 +1,30 @@
+[package]
+name = "tagsmith-core"
+description = "Halo Tagsmith without the window: load a folder, filter, bulk edit, undo, watch"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["desktop"]
+# What only a desktop has: watching a folder, free space of a disk. Android
+# brings its own (see `storage`).
+desktop = ["dep:notify", "dep:fs4"]
+
+[dependencies]
+# Tag reading / writing, shared with Halo Music Player. Pinned to a commit on
+# Halo's `dev`; move `rev` to pick up changes made there.
+# How long a file plays; halo-tags is built on it.
+lofty = "0.21"
+halo-tags = { git = "https://github.com/SaraVix1/HaloMusicPlayer", rev = "026b99dfbe2a750d11089740c166488c2665a6c7" }
+notify = { version = "6", optional = true }
+walkdir = "2"
+# Free disk space, before a video is copied.
+fs4 = { version = "0.13", optional = true }
+tempfile = "3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Covers online: the requests, and making pictures small enough for tags.
+ureq = { version = "2", features = ["json"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
