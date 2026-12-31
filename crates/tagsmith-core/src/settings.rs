@@ -81,6 +81,14 @@ pub struct Settings {
     pub show_suggestions: bool,
     /// Files other programs left damaged are mended while saving.
     pub mend: bool,
+    /// Look for a newer version of the app at the start.
+    pub look_for_updates: bool,
+    /// Offer previews too, not only stable versions.
+    pub preview_updates: bool,
+    /// When there was last nothing newer (seconds since 1970).
+    pub last_look: u64,
+    /// The tag of the version the user doesn't want to hear of again.
+    pub skipped_version: String,
 }
 
 impl Default for Settings {
@@ -106,6 +114,10 @@ impl Default for Settings {
             name_hints: true,
             show_suggestions: true,
             mend: true,
+            look_for_updates: true,
+            preview_updates: false,
+            last_look: 0,
+            skipped_version: String::new(),
         }
     }
 }

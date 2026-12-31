@@ -530,4 +530,17 @@ pub struct Options {
     pub tmdb_key: String,
     /// 0 to 1.
     pub volume: f32,
+    /// Look for a newer version of the app at the start.
+    pub look_for_updates: bool,
+    /// Offer previews too.
+    pub preview_updates: bool,
+}
+
+/// A newer version of the app.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct NewVersion {
+    /// "0.1.2 (Stable)"
+    pub label: String,
+    /// Where one can read what is new.
+    pub page: String,
 }

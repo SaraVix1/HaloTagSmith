@@ -2,6 +2,7 @@
 //! `view.rs`), and no rules about tags: those are in `tagsmith_core::editor`.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,12 +21,14 @@ use tagsmith_core::online::{self, Answer, Ask, Choice, Found, Language, Spelling
 use tagsmith_core::rename::Renaming;
 use tagsmith_core::settings::Settings;
 use tagsmith_core::suggest::Suggestion;
+use tagsmith_core::update as new_version;
 use tagsmith_core::video::{self, SaveMode};
 use tagsmith_core::{watch, Field};
 
 use crate::player::{self, Player};
 use crate::settings::{self, covers_dir, journals_dir};
 use crate::theme;
+use crate::update::{self, After, Msg, Step, Updates};
 
 /// Files compared to tell whether the selection shares one cover.
 const COVERS_COMPARED: usize = 40;
@@ -204,6 +207,8 @@ pub enum Message {
     /// The Settings page.
     ShowSettings(bool),
     Setting(Opt),
+    /// A newer version of Tagsmith.
+    Update(Msg),
     CloseNote,
     CloseFailed,
     Modifiers(Modifiers),
@@ -326,6 +331,8 @@ pub enum Opt {
     NameHints(bool),
     Suggestions(bool),
     Mend(bool),
+    LookForUpdates(bool),
+    PreviewUpdates(bool),
     /// The TMDB key field.
     KeyTyped(String),
     /// Empty the list of folders opened for a type of files.
@@ -395,6 +402,7 @@ pub struct App {
     pub asking: Option<Box<Message>>,
     pub note: Option<(String, bool)>,
     pub failed: Vec<(PathBuf, String)>,
+    pub updates: Updates,
     covers: PathBuf,
     journals: PathBuf,
 }
@@ -478,6 +486,7 @@ impl App {
             asking: None,
             note: None,
             failed: Vec::new(),
+            updates: Updates::default(),
             covers: covers_dir(),
             journals: journals_dir(),
         }
@@ -502,7 +511,8 @@ impl App {
         let (covers, journals) = (self.covers.clone(), self.journals.clone());
         let (known, names) = (std::mem::take(&mut self.known), std::mem::take(&mut self.names));
         let names = NamesPage { open: false, ..names };
-        *self = App { covers, journals, known, names, modifiers: self.modifiers, searches: self.searches, crops: self.crops, ..App::new(settings) };
+        let updates = std::mem::take(&mut self.updates);
+        *self = App { updates, covers, journals, known, names, modifiers: self.modifiers, searches: self.searches, crops: self.crops, ..App::new(settings) };
     }
 
     fn writing(&self) -> bool {
@@ -1334,6 +1344,11 @@ impl App {
                     Opt::NameHints(on) => s.name_hints = on,
                     Opt::Suggestions(on) => s.show_suggestions = on,
                     Opt::Mend(on) => s.mend = on,
+                    Opt::LookForUpdates(on) => s.look_for_updates = on,
+                    Opt::PreviewUpdates(on) => {
+                        (s.preview_updates, s.last_look) = (on, 0);
+                        self.updates.said = None;
+                    }
                     Opt::ImdbInName(on) => s.imdb_in_name = on,
                     Opt::KeyTyped(k) => {
                         self.key_typed = k;
@@ -1351,6 +1366,7 @@ impl App {
                 // What the form shows follows the new names style.
                 return self.refresh();
             }
+            Message::Update(m) => return self.update_app(m),
             Message::CloseNote => self.note = None,
             Message::CloseFailed => self.failed.clear(),
             Message::CloseWindow => {
@@ -1361,6 +1377,111 @@ impl App {
                 }
                 let _ = std::fs::remove_dir_all(&self.covers);
                 return iced::exit();
+            }
+        }
+        Task::none()
+    }
+
+    /// Finding, loading and installing a newer version.
+    fn update_app(&mut self, m: Msg) -> Task<Message> {
+        let u = &mut self.updates;
+        match m {
+            Msg::Look(asked) => {
+                if u.looking || (!asked && !new_version::due(&self.settings)) {
+                    return Task::none();
+                }
+                (u.looking, u.said) = (true, None);
+                let previews = self.settings.preview_updates;
+                let look = blocking(move || new_version::look(update::package(), previews));
+                return Task::perform(look, move |r| Message::Update(Msg::Found(asked, r.and_then(|r| r))));
+            }
+            Msg::Found(asked, result) => {
+                u.looking = false;
+                // It is being loaded, or in place already.
+                if !matches!(u.step, Step::Offered) {
+                    return Task::none();
+                }
+                let found = new_version::found(&mut self.settings, asked, result);
+                settings::save(&self.settings);
+                match found {
+                    Ok(new) => {
+                        u.said = Some(match &new {
+                            Some(n) => format!("{} is out.", n.version.label()),
+                            None => "You have the newest version.".into(),
+                        });
+                        u.new = new;
+                    }
+                    Err(e) => u.said = Some(format!("Can't look for new versions: {e}.")),
+                }
+            }
+            Msg::WhatsNew => {
+                if let Some(Err(e)) = u.new.as_ref().map(|n| update::show(n.page())) {
+                    self.note = Some((e, true));
+                }
+            }
+            Msg::Later => {
+                if let Some(n) = u.new.take() {
+                    self.settings.skipped_version = n.tag;
+                    settings::save(&self.settings);
+                }
+                (u.step, u.said) = (Step::Offered, None);
+            }
+            Msg::Get => {
+                let Some(new) = u.new.clone().filter(|_| matches!(u.step, Step::Offered)) else { return Task::none() };
+                if new.package == new_version::Package::Page {
+                    return self.update_app(Msg::WhatsNew);
+                }
+                if !update::can_replace(new.package) {
+                    self.note = Some(("Tagsmith can't be replaced where it is now: download the new version from its page.".into(), true));
+                    return self.update_app(Msg::WhatsNew);
+                }
+                let (progress, stop) = (Arc::new(Progress::default()), Arc::new(AtomicBool::new(false)));
+                u.step = Step::Loading(progress.clone(), stop.clone());
+                let work = move || {
+                    update::tidy();
+                    new_version::download(&new, &update::folder(new.package), &progress, &stop)
+                };
+                return Task::perform(blocking(work), |r| Message::Update(Msg::Got(r.and_then(|r| r))));
+            }
+            Msg::Stop => {
+                if let Step::Loading(_, stop) = &u.step {
+                    stop.store(true, Ordering::Relaxed);
+                }
+            }
+            Msg::Got(Ok(file)) => {
+                u.step = Step::Loaded(file.clone());
+                return self.update(Message::Update(Msg::Install(file)));
+            }
+            Msg::Got(Err(e)) => {
+                u.step = Step::Offered;
+                if e != new_version::STOPPED {
+                    self.note = Some((e, true));
+                }
+            }
+            Msg::Install(file) => {
+                // Not in the middle of writing files.
+                if self.writing() {
+                    self.after = Some(Box::new(Message::Update(Msg::Install(file))));
+                    return Task::none();
+                }
+                let Some(package) = self.updates.new.as_ref().map(|n| n.package) else { return Task::none() };
+                self.updates.step = Step::Offered;
+                match update::install(package, &file) {
+                    Ok(After::Quit) => return self.update(Message::CloseWindow),
+                    Ok(After::Restart) => self.updates.step = Step::Restart,
+                    Ok(After::Say(what)) => self.note = Some((what.into(), false)),
+                    Err(e) => self.note = Some((e, true)),
+                }
+            }
+            Msg::Restart => {
+                if self.writing() {
+                    self.after = Some(Box::new(Message::Update(Msg::Restart)));
+                    return Task::none();
+                }
+                match update::restart() {
+                    Ok(()) => return self.update(Message::CloseWindow),
+                    Err(e) => self.note = Some((e, true)),
+                }
             }
         }
         Task::none()
@@ -1648,7 +1769,7 @@ impl App {
             // Only to draw the position again.
             all.push(iced::time::every(Duration::from_millis(250)).map(|_| Message::Tick));
         }
-        if self.job.as_ref().is_some_and(|j| !j.quiet) {
+        if self.job.as_ref().is_some_and(|j| !j.quiet) || matches!(self.updates.step, Step::Loading(..)) {
             all.push(iced::time::every(Duration::from_millis(100)).map(|_| Message::Tick));
         }
         Subscription::batch(all)
@@ -1692,6 +1813,7 @@ fn moves_on(m: &Message) -> bool {
             | Message::PlayOnly(_)
             | Message::SelectAll
             | Message::CloseWindow
+            | Message::Update(Msg::Install(_) | Msg::Restart)
     )
 }
 

@@ -12,6 +12,9 @@ val cargoVersion = Regex("""\[workspace\.package\][^\[]*?\nversion = "(\d+)\.(\d
     .find(providers.fileContents(layout.projectDirectory.file("../../Cargo.toml")).asText.get())!!
     .groupValues.drop(1).map(String::toInt)
 
+// The release's tag, "v0.1.2" or "v0.1.2-preview.7"; none for a build of one's own.
+val tag = providers.environmentVariable("TAGSMITH_TAG").getOrElse("")
+
 // One kind of processor only, for its own APK or the emulator: -Pabis=x86_64.
 val wanted = providers.gradleProperty("abis").getOrElse("arm64-v8a,armeabi-v7a,x86_64").split(",")
 
@@ -27,7 +30,7 @@ android {
         minSdk = 31
         targetSdk = 37
         versionCode = cargoVersion.let { (a, b, c) -> a * 10000 + b * 100 + c }
-        versionName = cargoVersion.joinToString(".")
+        versionName = tag.removePrefix("v").ifEmpty { cargoVersion.joinToString(".") }
         // JNA brings more, which core isn't built for.
         ndk.abiFilters += wanted
     }
@@ -39,6 +42,11 @@ android {
         }
     }
     buildFeatures.compose = true
+    // Tagsmith updates itself, which Google Play forbids: -Pstore=play leaves
+    // it out, permission included.
+    if (providers.gradleProperty("store").orNull != "play") {
+        listOf("debug", "release").forEach { sourceSets.getByName(it).manifest.srcFile("src/updates/AndroidManifest.xml") }
+    }
 }
 
 /** Core for Android, one library for each kind of processor. */
@@ -47,6 +55,8 @@ abstract class BuildCore @Inject constructor(private val run: ExecOperations) : 
     @get:Input abstract val abis: ListProperty<String>
     @get:Input abstract val release: Property<Boolean>
     @get:Input abstract val ndk: Property<String>
+    /** Core reads them while it is built. */
+    @get:Input abstract val made: MapProperty<String, String>
     @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE) abstract val sources: ConfigurableFileCollection
     @get:OutputDirectory abstract val out: DirectoryProperty
 
@@ -56,6 +66,7 @@ abstract class BuildCore @Inject constructor(private val run: ExecOperations) : 
         run.exec {
             workingDir = repo.get().asFile
             environment("ANDROID_NDK_HOME", ndk.get())
+            environment(made.get())
             commandLine(
                 listOf("cargo", "ndk", "-P", "31") + abis.get().flatMap { listOf("-t", it) } +
                     listOf("-o", out.get().asFile.path, "build", "--locked", "-p", "tagsmith-ffi", "--lib") +
@@ -99,6 +110,9 @@ androidComponents {
             abis.set(wanted)
             release.set(isRelease)
             ndk.set(sdkComponents.ndkDirectory.map { it.asFile.path })
+            for (name in listOf("TAGSMITH_TAG", "TAGSMITH_RELEASES")) {
+                providers.environmentVariable(name).orNull?.let { made.put(name, it) }
+            }
             sources.from(rust)
             // Two at once would only wait for cargo's lock.
             mustRunAfter(bindings)
