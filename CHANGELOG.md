@@ -4,6 +4,10 @@ What changed in each Halo Tagsmith release, newest first. Each section becomes t
 
 Add a line under the top heading (the version `dev` carries) with every change a user would notice. A pull request from `dev` into `main` can't merge while that section is empty, and after a release the version bump adds the next empty heading.
 
+## 0.1.4
+
+- Settings has a card for Halo Music Player: it opens the player, or its download page when it isn't installed.
+
 ## 0.1.3
 
 - The app icon is redrawn, on the desktop and on Android: a shorter flag on the note, a price tag in one line with its stem, and three thicker blue lines.

@@ -1,6 +1,7 @@
 //! Drawing: names on the left, files in the middle, the form on the right.
 
 use std::sync::atomic::Ordering;
+use std::sync::LazyLock;
 
 use iced::widget::{
     button, center, checkbox, column, container, image, mouse_area, opaque, pick_list, progress_bar, responsive, row,
@@ -23,6 +24,7 @@ use tagsmith_core::{names, Field, Kind};
 use crate::app::{folder_name, App, Cropping, Message, Online, Opt, Typing};
 use crate::crop;
 use crate::form::{filters, FieldChoice};
+use crate::halo;
 use crate::icons::{icon, Icon};
 use crate::update::{Msg, Step};
 use crate::theme::{self, BODY, SMALL, TITLE};
@@ -370,6 +372,17 @@ fn setting<'a>(label: &'a str, about: &'a str, control: impl Into<El<'a>>) -> El
         .into()
 }
 
+/// Halo Music Player: open it, or its download page.
+fn halo_card<'a>(installed: bool) -> El<'a> {
+    static ICON: LazyLock<image::Handle> = LazyLock::new(|| image::Handle::from_bytes(include_bytes!("../assets/halo.png").as_slice()));
+    let texts = column![text("Halo Music Player").size(BODY).font(theme::MEDIUM), muted("Plays your music and audiobooks.")].spacing(2).width(Length::Fill);
+    let open = label_button(None, if installed { "Open" } else { "Get it" }).style(theme::btn_outline).on_press(Message::Halo(halo::Msg::Open));
+    container(row![image(ICON.clone()).width(36).height(36), texts, open].spacing(14).align_y(Alignment::Center))
+        .padding([10, 14])
+        .style(theme::muted_box(0.5, theme::R_MD))
+        .into()
+}
+
 fn switch<'a>(on: bool, to: fn(bool) -> Opt) -> El<'a> {
     checkbox(on).on_toggle(move |b| Message::Setting(to(b))).size(18).into()
 }
@@ -590,6 +603,9 @@ fn settings_page(app: &App) -> El<'_> {
         said,
         look.on_press_maybe((!app.updates.looking).then_some(Message::Update(Msg::Look(true)))),
     ));
+
+    col = col.push(space().height(10));
+    col = col.push(halo_card(app.halo_installed));
 
     col = col.push(section("About", ""));
     col = col.push(setting(
