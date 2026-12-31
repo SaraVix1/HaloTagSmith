@@ -76,7 +76,7 @@ pub fn package() -> Package {
 }
 
 /// The AppImage this program runs from.
-fn appimage() -> Option<PathBuf> {
+pub fn appimage() -> Option<PathBuf> {
     let (file, dir) = (std::env::var_os("APPIMAGE")?, std::env::var_os("APPDIR")?);
     // They are passed on to programs started from another AppImage.
     std::env::current_exe().ok()?.starts_with(dir).then(|| file.into())
@@ -166,7 +166,7 @@ pub fn show(what: impl Into<OsString>) -> Result<(), String> {
 
 /// Without what an AppImage puts in for itself: its libraries would break
 /// other programs.
-fn clean(c: &mut Command) -> &mut Command {
+pub fn clean(c: &mut Command) -> &mut Command {
     let Some(dir) = std::env::var("APPDIR").ok().filter(|_| appimage().is_some()) else { return c };
     for (k, v) in std::env::vars() {
         if let Some(rest) = without(&v, &dir) {

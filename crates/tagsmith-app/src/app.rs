@@ -25,6 +25,7 @@ use tagsmith_core::update as new_version;
 use tagsmith_core::video::{self, SaveMode};
 use tagsmith_core::{watch, Field};
 
+use crate::halo;
 use crate::once::Call;
 use crate::player::{self, Player};
 use crate::settings::{self, covers_dir, journals_dir};
@@ -212,6 +213,8 @@ pub enum Message {
     Setting(Opt),
     /// A newer version of Tagsmith.
     Update(Msg),
+    /// Halo Music Player, on the Settings page.
+    Halo(halo::Msg),
     CloseNote,
     CloseFailed,
     Modifiers(Modifiers),
@@ -355,6 +358,8 @@ pub struct App {
     guess: bool,
     pub folders_open: bool,
     pub settings_open: bool,
+    /// Halo Music Player is installed (looked up when Settings opens).
+    pub halo_installed: bool,
     /// What is typed in Settings' TMDB key field.
     pub key_typed: String,
     pub split_typed: String,
@@ -452,6 +457,7 @@ impl App {
             guess: false,
             folders_open: false,
             settings_open: false,
+            halo_installed: false,
             key_typed: String::new(),
             split_typed: String::new(),
             split_problem: None,
@@ -1337,8 +1343,14 @@ impl App {
                 self.settings_open = on;
                 if on {
                     (self.names.open, self.folders_open) = (false, false);
+                    return Task::perform(blocking(|| halo::find().is_some()), |r| Message::Halo(halo::Msg::Found(r.unwrap_or(false))));
                 }
             }
+            Message::Halo(m) => match m {
+                halo::Msg::Open => return Task::perform(blocking(halo::open), |r| Message::Halo(halo::Msg::Opened(r.and_then(|r| r)))),
+                halo::Msg::Found(is) | halo::Msg::Opened(Ok(is)) => self.halo_installed = is,
+                halo::Msg::Opened(Err(e)) => self.note = Some((e, true)),
+            },
             Message::Setting(o) => {
                 let s = &mut self.settings;
                 match o {

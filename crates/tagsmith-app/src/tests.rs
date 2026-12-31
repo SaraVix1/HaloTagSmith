@@ -1046,6 +1046,20 @@ fn a_new_version_waits_for_the_user() {
     assert!(!r.app.settings.preview_updates && r.app.settings.look_for_updates);
 }
 
+/// The card in Settings: "Open", or "Get it" while Halo isn't there.
+#[test]
+fn halo_in_settings() {
+    use crate::halo::Msg;
+    let mut r = Run::new();
+    r.send(Message::ShowSettings(true));
+    r.send(Message::Halo(Msg::Found(true)));
+    assert!(r.app.halo_installed);
+    r.send(Message::Halo(Msg::Opened(Ok(false))));
+    assert!(!r.app.halo_installed && r.app.note.is_none(), "taken away meanwhile: its page opened");
+    r.send(Message::Halo(Msg::Opened(Err("No.".into()))));
+    assert_eq!(r.app.note, Some(("No.".into(), true)));
+}
+
 /// The desktop finds a window's icon by the name of the menu entry.
 #[test]
 fn window_icon() {

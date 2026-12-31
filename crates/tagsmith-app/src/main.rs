@@ -6,6 +6,7 @@
 mod app;
 mod crop;
 mod form;
+mod halo;
 mod icons;
 mod once;
 mod player;
