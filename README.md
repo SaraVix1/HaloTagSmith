@@ -49,6 +49,12 @@ cargo test --workspace                             # uses ffmpeg, if installed, 
 
 The CI and release workflow follow Halo's setup: CI checks on every pull request, preview and stable releases from GitHub Actions, and a version bump workflow. A release has the packages for Windows, Linux and macOS and two Android APKs: ARMv8 for 64-bit phones, which is nearly all of them, and ARMv7 for old 32-bit ones. Each system's packages are listed in the release as soon as they are ready; the first ones make it public.
 
+Changes only ever go from `dev` to `main`, never back:
+
+- `dev` carries the next version and takes pull requests. **Actions → Release → Run workflow** on `dev` publishes a preview of it.
+- **Actions → Release stable → Run workflow** on `dev` publishes the stable release: it checks the release notes, runs CI, and moves `main` up to `dev`'s commit. `main` takes no pull requests, so an urgent fix goes through `dev` too.
+- Once the stable release has succeeded, `dev` alone moves to the next version.
+
 Every build is given its release's tag (`TAGSMITH_TAG`), which the app shows and compares with newer releases. Without it, it is a build of one's own, which looks for updates only when asked. To try updating against a server of your own, build with `TAGSMITH_RELEASES` set to the address of a list like GitHub's.
 
 Android installs an update only over an app signed with the same key. The key is made once, by hand, and kept safe with a copy elsewhere; without it nobody can update the app any more:
