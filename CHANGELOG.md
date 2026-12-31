@@ -6,6 +6,8 @@ Add a line under the top heading (the version `dev` carries) with every change a
 
 ## 0.1.4
 
+- Settings has a card for Halo Music Player: it opens the player, or its download page when it isn't installed.
+
 ## 0.1.3
 
 - The app icon is redrawn, on the desktop and on Android: a shorter flag on the note, a price tag in one line with its stem, and three thicker blue lines.
