@@ -1045,3 +1045,41 @@ fn a_new_version_waits_for_the_user() {
     r.send(Message::Setting(Opt::Reset));
     assert!(!r.app.settings.preview_updates && r.app.settings.look_for_updates);
 }
+
+/// The desktop finds a window's icon by the name of the menu entry.
+#[test]
+fn window_icon() {
+    let entry = include_str!("../assets/halo-tagsmith.desktop");
+    assert!(entry.lines().any(|l| l == format!("Icon={}", crate::APP_ID)));
+    assert!(include_str!("../Cargo.toml").contains(&format!("/usr/share/applications/{}.desktop", crate::APP_ID)));
+    assert!(crate::icon().is_some());
+}
+
+/// Started a second time, the open window gets its folder, and loses nothing.
+#[test]
+fn started_again() {
+    use crate::once::Call;
+    let version = format!("Halo Tagsmith {}", tagsmith_core::update::Version::this().label());
+    let mut r = Run::new();
+    let here = r.app.folder.clone();
+    r.select(&["a.wav"]);
+    r.send(Message::Edit(Field::Title, "New".into()));
+
+    let mut call = Call { version, ..Call::default() };
+    r.send(Message::StartedAgain(call.clone()));
+    call.folder = here.clone();
+    r.send(Message::StartedAgain(call.clone()));
+    assert!(r.app.editor.dirty() && r.app.asking.is_none() && r.app.note.is_none());
+
+    // Another folder: the edits come first.
+    let other = tempfile::tempdir().unwrap();
+    call.folder = Some(other.path().into());
+    r.send(Message::StartedAgain(call.clone()));
+    assert!(r.app.asking.is_some() && r.app.folder == here);
+    r.send(Message::DiscardAndGo);
+    assert_eq!(r.app.folder.as_deref(), Some(other.path()));
+
+    // Another version was installed meanwhile.
+    r.send(Message::StartedAgain(Call { version: "Halo Tagsmith 9".into(), ..Call::default() }));
+    assert!(r.app.note.as_ref().is_some_and(|n| n.0.starts_with("Halo Tagsmith 9 is installed")));
+}

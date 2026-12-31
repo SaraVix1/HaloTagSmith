@@ -25,6 +25,7 @@ use tagsmith_core::update as new_version;
 use tagsmith_core::video::{self, SaveMode};
 use tagsmith_core::{watch, Field};
 
+use crate::once::Call;
 use crate::player::{self, Player};
 use crate::settings::{self, covers_dir, journals_dir};
 use crate::theme;
@@ -44,6 +45,8 @@ pub enum Message {
     PickFolder,
     /// With no type given, it is the one most of the files are.
     Open(PathBuf, Option<Mode>),
+    /// Tagsmith was started a second time.
+    StartedAgain(Call),
     Scanned(PathBuf, Result<Vec<Entry>, String>),
     FolderChanged,
     WatchFailed(String),
@@ -608,6 +611,17 @@ impl App {
                 self.guess = mode.is_none();
                 self.folder = Some(path);
                 return self.scan(false);
+            }
+            Message::StartedAgain(call) => {
+                if call.version != format!("Halo Tagsmith {}", new_version::Version::this().label()) {
+                    let new = format!("{} is installed. Close this window and start Tagsmith again to use it.", call.version);
+                    self.note = Some((new, false));
+                }
+                let front = crate::once::to_front(call.pass);
+                // The folder that is open stays as it is.
+                let new = call.folder.filter(|f| self.folder.as_ref() != Some(f));
+                let open = new.map_or(Task::none(), |f| self.update(Message::Open(f, None)));
+                return Task::batch([front, open]);
             }
             Message::Scanned(root, result) => {
                 if self.folder.as_ref() != Some(&root) {

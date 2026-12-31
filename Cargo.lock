@@ -1620,11 +1620,14 @@ dependencies = [
  "dirs",
  "iced",
  "image",
+ "raw-window-handle",
  "rfd",
  "rodio",
  "tagsmith-core",
  "tempfile",
  "tokio",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]

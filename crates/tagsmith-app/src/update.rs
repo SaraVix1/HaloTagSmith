@@ -145,6 +145,7 @@ fn swap(new: &Path, old: &Path) -> Result<(), String> {
 /// Start the AppImage again, for when this one has ended.
 pub fn restart() -> Result<(), String> {
     let file = appimage().ok_or("Can't find the AppImage this runs from.")?;
+    crate::once::let_go();
     clean(&mut Command::new(file)).spawn().map(|_| ()).map_err(|e| format!("Can't start Tagsmith again: {e}"))
 }
 
