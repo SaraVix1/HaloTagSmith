@@ -9,6 +9,9 @@ Add a line under the top heading (the version `dev` carries) with every change a
 - Tagsmith updates itself, on the desktop and on Android. When a new version is out, a bar offers it: what is new, update, or later. Nothing is installed before you say so. New versions come from Tagsmith's page on GitHub, and every download is checked. The Windows setup and the AppImage are replaced and started again; for the `.msi`, `.deb`, `.rpm` and on Android the system's installer opens; on macOS the download page.
 - Settings has an Updates section: look for new versions at the start (on), offer previews too (off), and a button to look now. This version still has to be installed by hand once.
 - Versions say what they are: "0.1.2 (Stable)" or "0.1.2 (Preview 7)", in the app and on GitHub.
+- The window shows Tagsmith's icon on Linux and Windows, no longer the system's stand-in. The `.rpm` also adds Tagsmith to the applications menu.
+- Only one Tagsmith runs at a time. Started again, or with another folder, the window that is open comes to the front.
+- The app icon is larger on the desktop: it filled little of its square and looked small beside others.
 
 ## 0.1.1
 

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Halo Tagsmith
+Comment=A tag editor for music, audiobooks and videos
+Exec=halo-tagsmith
+Icon=halo-tagsmith
+Terminal=false
+Categories=AudioVideo;Audio;Music;
