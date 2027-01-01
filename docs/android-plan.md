@@ -141,7 +141,7 @@ Three need extra care:
 ### 1. Core ready for Android (desktop keeps working)
 
 1. Add the storage trait; move `folder`, `edit`, `mend`, `rename`, `video` and
-   `dates` onto it, with the `std::fs` implementation for desktop.
+   `dates` (since moved to the tag library) onto it, with the `std::fs` implementation for desktop.
 2. Put `notify`, `fs4` and anything else desktop-only behind a `desktop`
    feature, on by default.
 3. Check that core builds for `aarch64-linux-android`.

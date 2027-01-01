@@ -523,7 +523,6 @@ pub struct Options {
     pub name_hints: bool,
     pub show_suggestions: bool,
     pub video_direct: bool,
-    pub mend: bool,
     pub cover_language: String,
     /// An IMDb number that is kept goes into the file name too.
     pub imdb_in_name: bool,

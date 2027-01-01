@@ -867,18 +867,17 @@ fn settings_change_what_tagsmith_does() {
     assert!(r.app.matches.is_none());
 
     r.send(Message::Setting(Opt::Suggestions(false)));
-    r.send(Message::Setting(Opt::Mend(false)));
     r.send(Message::Setting(Opt::ForgetAll(Mode::Music)));
     assert!(r.app.settings.folders(Mode::Music).is_empty());
     let s = &r.app.settings;
-    assert!(!s.show_suggestions && !s.mend && !s.name_hints && !s.tidy_names);
+    assert!(!s.show_suggestions && !s.name_hints && !s.tidy_names);
 
     // Reset: every option as it first was; the folders and key stay.
     r.app.settings.tmdb_key = "k".into();
     r.app.settings.opened(Mode::Books, Path::new("/books"));
     r.send(Message::Setting(Opt::Reset));
     let s = &r.app.settings;
-    assert!(s.show_suggestions && s.mend && s.name_hints && s.tidy_names && r.app.editor.tidy_names);
+    assert!(s.show_suggestions && s.name_hints && s.tidy_names && r.app.editor.tidy_names);
     assert_eq!((s.tmdb_key.as_str(), s.folders(Mode::Books).len()), ("k", 1));
     assert_eq!((s.split_at.as_str(), s.name_separator.as_str()), (",;|:&", ";"));
 

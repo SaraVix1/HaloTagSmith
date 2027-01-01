@@ -119,7 +119,6 @@ fn aac_with_sound_like_a_frame_start() {
     for (n, d, _) in &files {
         std::fs::write(disk.path().join(n), d).unwrap();
         assert!(tagsmith_core::edit::length(&there.put(n, d)).is_some_and(|l| (9..=11).contains(&l.as_secs())), "{n}");
-        assert!(halo_tags::read(disk.path().join(n).to_str().unwrap()).is_err(), "the library reads it: aac.rs can go");
     }
     for root in [disk.path(), &there.root] {
         let bytes = |n: &str| match root == there.root {
@@ -133,8 +132,8 @@ fn aac_with_sound_like_a_frame_start() {
                 assert!(e.error.is_none(), "{:?}: {:?}", e.path, e.error);
                 let first = if e.path.ends_with("old.aac") { Some("Old one") } else { None };
                 assert_eq!(e.tags.title.as_deref(), title.or(first), "{:?}", e.path);
-                // (No room for one in an old tag.)
-                assert_eq!(edit::cover(&e.path).is_some(), title.is_some() && first.is_none(), "{:?}", e.path);
+                // (An old tag, which has no room for one, gets a new one beside it.)
+                assert_eq!(edit::cover(&e.path).is_some(), title.is_some(), "{:?}", e.path);
             }
         };
         all(None);
@@ -455,6 +454,49 @@ fn a_swap_that_is_cut_off_is_finished() {
         assert_eq!(left(&own.path().join("swaps")), 0);
         storage::unmount(&there.root);
     }
+}
+
+/// "Encountered an invalid timestamp": a date of letters made the whole file
+/// "Damaged". Also where only a part of the file is read (Android).
+#[test]
+fn damaged_tags_are_shown_and_saved() {
+    let own = tempfile::tempdir().unwrap();
+    let disk = tempfile::tempdir().unwrap();
+    let there = picked(own.path());
+    let frame = |id: &str, body: &str| [id.as_bytes(), &(body.len() as u32 + 1).to_be_bytes(), &[0, 0, 0], body.as_bytes()].concat();
+    let sound: Vec<u8> = (0..2000u32).flat_map(|i| [vec![0xff, 0xfb, 0x90, 0x64], vec![i as u8 % 200; 413]].concat()).collect();
+    let song = |flags: u8, date: &str| {
+        let mut tag = [frame("TIT2", "Radhai"), frame("TYER", date), frame("TALB", "Album"), frame("TPE1", "Singer")].concat();
+        tag.resize(120, 0);
+        [&b"ID3\x03\0"[..], &[flags, 0, 0, 0, 120], &tag, &sound].concat()
+    };
+    let files = [("letters.mp3", song(0, "abcd"), None), ("unsync.mp3", song(0x80, "www."), None), ("words.mp3", song(0, "May 1988"), Some(1988))];
+    for (n, d, _) in &files {
+        std::fs::write(disk.path().join(n), d).unwrap();
+        there.put(n, d);
+    }
+    for root in [disk.path(), &there.root] {
+        let shown = |title: &str| {
+            for e in scan(root, &[], &Progress::default()).unwrap() {
+                let (_, _, year) = files.iter().find(|(n, ..)| e.path.ends_with(n)).unwrap();
+                assert!(e.error.is_none(), "{:?}: {:?}", e.path, e.error);
+                assert_eq!((e.tags.title.as_deref(), e.tags.album.as_deref(), e.tags.year), (Some(title), Some("Album"), *year), "{:?}", e.path);
+                assert_eq!(e.tags.artists, ["Singer"]);
+            }
+        };
+        shown("Radhai");
+        let changes = files.each_ref().map(|(n, ..)| Change { path: root.join(n), fields: vec![(Field::Title, text("New"))], ..Default::default() });
+        let out = run(&changes, &Saving::within(own.path()));
+        assert!(out.failed.is_empty(), "{:?}", out.failed);
+        shown("New");
+        for (n, ..) in &files {
+            let now = if root == there.root { there.get(&root.join(n)) } else { std::fs::read(root.join(n)).unwrap() };
+            assert!(now.ends_with(&sound), "{n}: the sound changed");
+        }
+        assert!(run(&out.undo, &Saving::within(own.path())).failed.is_empty());
+        shown("Radhai");
+    }
+    storage::unmount(&there.root);
 }
 
 #[test]

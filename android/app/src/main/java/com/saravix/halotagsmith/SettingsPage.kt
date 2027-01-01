@@ -113,7 +113,6 @@ fun SettingsPage(s: Settings, look: Look, ui: Ui, model: Model, modifier: Modifi
                 Text("Videos", Modifier.padding(top = 4.dp))
                 Choice("Directly", o.videoDirect, "Only the tags are written, in the video itself: fast, no extra space.") { model.setOptions(o.copy(videoDirect = true)) }
                 Choice("Through a copy", !o.videoDirect, "A copy is written, checked, then replaces the video. Safest, but needs room for the copy.") { model.setOptions(o.copy(videoDirect = false)) }
-                OnOff("Mend damaged files", "Junk that other programs left around the sound is cut off while saving. The sound isn't changed.", o.mend) { model.setOptions(o.copy(mend = it)) }
             }
             Section("Online") {
                 val all = remember { languages() }

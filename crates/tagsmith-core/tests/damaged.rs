@@ -131,7 +131,7 @@ fn damaged_files_never_break() {
     // Each kind of damage that can be undone is.
     for l in &report {
         let mended = ["junk in front", "zeros in front", "junk at the end", "two ID3 tags", "an ID3 tag in front"];
-        if mended.iter().any(|m| l.contains(m)) && !l.contains("m4a") && !l.contains("m4b") {
+        if mended.iter().any(|m| l.contains(m)) {
             assert!(l.ends_with("save: saved"), "{l}");
         }
     }

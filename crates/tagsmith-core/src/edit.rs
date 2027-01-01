@@ -10,7 +10,7 @@ use image::{codecs::jpeg::JpegEncoder, imageops::FilterType, DynamicImage, Image
 use crate::crop::Crop;
 use crate::folder::{ext, Progress};
 use crate::video::{self, SaveMode};
-use crate::{dates, rename, storage};
+use crate::{rename, storage};
 
 /// New values for one file.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -31,13 +31,11 @@ pub struct Saving {
     /// See [`video::recover`].
     pub journals: PathBuf,
     pub video: SaveMode,
-    /// Mend files other programs left damaged (see `mend`) before writing.
-    pub mend: bool,
 }
 
 impl Saving {
     pub fn within(dir: &Path) -> Saving {
-        Saving { covers: dir.join("covers"), journals: dir.join("journals"), video: SaveMode::Copy, mend: true }
+        Saving { covers: dir.join("covers"), journals: dir.join("journals"), video: SaveMode::Copy }
     }
 }
 
@@ -103,15 +101,9 @@ pub fn check(path: &Path, field: Field, v: &Value) -> Result<(), String> {
 /// How long the file plays, from its own headers (an MP3's frame count, for
 /// one): sound decoders can be far off there.
 pub fn length(path: &Path) -> Option<std::time::Duration> {
-    use lofty::config::ParseOptions;
     use lofty::file::AudioFile;
-    let read = |path: &str| {
-        let probe = lofty::probe::Probe::open(path).map_err(|e| e.to_string())?;
-        let probe = probe.options(ParseOptions::new().read_tags(false).read_cover_art(false));
-        halo_tags::guarded(|| probe.read().map(|f| f.properties().duration()).map_err(|e| e.to_string()))
-    };
-    let name = path.to_str()?;
-    let read = storage::with_path(name, read).ok().or_else(|| crate::aac::reading(name, &mut storage::open(path).ok()?, read)?.ok());
+    let read = |path: &str| halo_tags::open(Path::new(path)).map(|f| f.properties().duration());
+    let read = storage::with_path(path.to_str()?, read).ok();
     read.filter(|d| !d.is_zero())
 }
 
@@ -137,7 +129,7 @@ pub fn apply(changes: &[Change], saving: &Saving, progress: &Progress) -> Outcom
     for c in changes {
         let done = match video::is_video(&c.path) {
             true => apply_video(c, saving, progress),
-            false => apply_one(c, &saving.covers, saving.mend),
+            false => apply_one(c, &saving.covers),
         };
         match done {
             Ok(old) => {
@@ -176,7 +168,7 @@ pub fn apply(changes: &[Change], saving: &Saving, progress: &Progress) -> Outcom
 }
 
 /// Returns the old values, or `None` when the file already has the new ones.
-fn apply_one(c: &Change, covers: &Path, mend: bool) -> Result<Option<Change>, String> {
+fn apply_one(c: &Change, covers: &Path) -> Result<Option<Change>, String> {
     let path = c.path.to_str().ok_or("The file name isn't valid text.")?;
     // Checked before anything is written, so a file is never half saved.
     for (f, v) in &c.fields {
@@ -186,7 +178,7 @@ fn apply_one(c: &Change, covers: &Path, mend: bool) -> Result<Option<Change>, St
         return Err("The file is read-only.".into());
     }
     // The old values come from the file, not from what the list showed.
-    let now = dates::reading(path, halo_tags::read)?;
+    let now = storage::with_tags(path, halo_tags::read)?;
     let mut new = Vec::new();
     let mut old = Vec::new();
     for (f, v) in &c.fields {
@@ -205,25 +197,7 @@ fn apply_one(c: &Change, covers: &Path, mend: bool) -> Result<Option<Change>, St
     if new.is_empty() {
         return Ok(None);
     }
-    // More tags after the first: the repair blanks them, so all that is shown
-    // goes into the one left.
-    if mend && crate::mend::later_tags(&c.path).map_err(|e| e.to_string())? {
-        let rest: Vec<Field> = Field::ALL.into_iter().filter(|f| supports(&c.path, *f) && !new.iter().any(|(n, _)| n == f)).collect();
-        for f in rest {
-            let v = match f {
-                Field::Cover => keep_cover(path, covers)?,
-                _ => now.get(f),
-            };
-            if check(&c.path, f, &v).is_ok() {
-                new.push((f, v));
-            }
-        }
-    }
-    if mend {
-        crate::mend::repair(&c.path)?;
-    }
-    dates::repair(&c.path)?;
-    storage::changing(path, |p| crate::aac::write(p, &new))?;
+    storage::changing(path, |p| halo_tags::write(p, &new))?;
     Ok(Some(Change { path: c.path.clone(), fields: old, ..Default::default() }))
 }
 
@@ -290,7 +264,7 @@ fn is_empty(v: &Value) -> bool {
 /// Copy the file's cover pictures into `dir`, for the undo.
 fn keep_cover(path: &str, dir: &Path) -> Result<Value, String> {
     let mut kept = Vec::new();
-    for p in dates::reading(path, halo_tags::read_cover)? {
+    for p in storage::with_tags(path, halo_tags::read_cover)? {
         let file = store(p.data(), dir).map_err(|e| format!("Can't keep the old cover for undo: {e}"))?;
         kept.push((file.to_string_lossy().into_owned(), p.pic_type().as_u8()));
     }
@@ -446,7 +420,7 @@ pub fn cover(path: &Path) -> Option<Vec<u8>> {
     if video::is_video(path) {
         return video::cover(path).ok().flatten();
     }
-    let p = dates::reading(path.to_str()?, halo_tags::read_cover).ok()?;
+    let p = storage::with_tags(path.to_str()?, halo_tags::read_cover).ok()?;
     p.first().map(|p| p.data().to_vec())
 }
 

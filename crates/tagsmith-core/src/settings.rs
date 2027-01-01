@@ -79,8 +79,6 @@ pub struct Settings {
     pub name_hints: bool,
     /// Tags that look wrong are pointed out above the form.
     pub show_suggestions: bool,
-    /// Files other programs left damaged are mended while saving.
-    pub mend: bool,
     /// Look for a newer version of the app at the start.
     pub look_for_updates: bool,
     /// Offer previews too, not only stable versions.
@@ -113,7 +111,6 @@ impl Default for Settings {
             tidy_names: true,
             name_hints: true,
             show_suggestions: true,
-            mend: true,
             look_for_updates: true,
             preview_updates: false,
             last_look: 0,

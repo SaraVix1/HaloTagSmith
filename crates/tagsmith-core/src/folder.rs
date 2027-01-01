@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use halo_tags::{Field, Tags};
 
 use crate::video::{self, Track};
-use crate::{dates, names, storage};
+use crate::{names, storage};
 
 /// The audio files Halo plays, minus `wma` (the tag library can't open it).
 pub const EXTENSIONS: [&str; 10] = ["mp3", "flac", "m4a", "m4b", "aac", "ogg", "wav", "opus", "aiff", "aif"];
@@ -71,7 +71,7 @@ impl Entry {
         let name = path.to_str().ok_or("The file name isn't valid text.".to_string());
         let read = name.and_then(|p| match video::is_video(&path) {
             true => video::read(&path),
-            false => dates::reading(p, halo_tags::read).map(|tags| video::Info { tags, tracks: Vec::new() }),
+            false => storage::with_tags(p, halo_tags::read).map(|tags| video::Info { tags, tracks: Vec::new() }),
         });
         let (video::Info { tags, tracks }, error) = match read {
             Ok(i) => (i, None),
