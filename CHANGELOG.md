@@ -7,7 +7,7 @@ Add a line under the top heading (the version `dev` carries) with every change a
 ## 0.1.5
 
 - **Damaged tags no longer stop anything.** One bad date or a wrong size made the whole file "Damaged", so nothing in it could be seen or changed. Now everything that can still be read is shown, and saving puts the rest right. This always happens, so the setting *Mend damaged files* is gone.
-- Saving compares the sound before it writes. In rare cases an OGG, Opus, FLAC or MP3 file could be damaged by a save.
+- Saving compares the sound before it writes. In rare cases an OGG, Opus, FLAC or MP3 file could be damaged by a save. The producer, engineer, arranger and mixer named in an MP3 also stay; saving used to remove them.
 
 ## 0.1.4
 
