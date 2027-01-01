@@ -1,12 +1,6 @@
-//! Files that other programs left so that nothing can save them, though they
-//! read and play fine. MP3s:
-//! - what was left of an older, longer tag when a shorter one was written
-//!   over it, between the tag and the sound;
-//! - a second ID3 tag right after the first (shown together with it);
-//! - more empty room after the tag than readers look past (1 KB).
-//!
-//! Whatever is between the tag and the sound becomes empty room in the tag:
-//! the sound stays where it is.
+//! Junk other programs left around a file. Damaged tags are the tag library's
+//! own job (`halo_tags`, `mend`): reading and saving put them right. This is
+//! for a file that can't be read even so: Repair cuts the junk off.
 //!
 //! Junk in front of an MP3, AAC, FLAC, Ogg, WAV or AIFF file is cut off in a
 //! copy, which replaces the file once it is the same from there on: nothing
@@ -14,7 +8,7 @@
 //! after the end of an M4A is cut off.
 
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use crate::storage::{self, Beside};
@@ -23,8 +17,6 @@ use crate::storage::{self, Beside};
 const LOOK: usize = 16 * 1024 * 1024;
 /// What is read first; the rest only for a damaged file.
 const FIRST: u64 = 64 * 1024;
-/// How much room after the tag the tag library looks past.
-const SKIPPED: usize = 1024;
 
 /// Make the file one that can be saved; it stays the same where it counts.
 pub fn repair(path: &Path) -> Result<(), String> {
@@ -35,20 +27,12 @@ pub fn repair(path: &Path) -> Result<(), String> {
         if let Some(end) = junk_after(path)? {
             storage::open_to_write(path)?.set_len(end)?;
         }
-        let Some((end, sound)) = stray(path)? else { return Ok(()) };
-        let mut f = storage::open_to_write(path)?;
-        // The room first: cut off half way, the old size still holds.
-        f.seek(SeekFrom::Start(end))?;
-        f.write_all(&vec![0; (sound - end) as usize])?;
-        f.seek(SeekFrom::Start(6))?;
-        f.write_all(&synchsafe(sound - 10))?;
-        f.sync_all()
+        Ok(())
     };
     run().map_err(|e| format!("Can't correct the file's tag: {e}"))
 }
 
-/// What Repair would cut off of a file the tag library can't read, if
-/// anything. (The rest is done when saving, by itself.)
+/// What Repair would cut off of a file the tag library can't read, if anything.
 pub fn problem(path: &Path) -> Option<&'static str> {
     if junk_before(path).ok()?.is_some() {
         return Some("There is junk before the start of the file");
@@ -74,29 +58,11 @@ fn ext(path: &Path) -> String {
     path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
 
-fn is_mp3(path: &Path) -> bool {
-    ext(path) == "mp3"
-}
-
 /// The size of the ID3v2 tag that starts `data`, header (and footer) too.
 fn id3(data: &[u8]) -> Option<u64> {
     let h = data.get(..10)?;
     let ok = &h[..3] == b"ID3" && matches!(h[3], 2..=4) && h[4] != 0xff && h[6..].iter().all(|b| *b < 0x80);
     ok.then(|| 10 + h[6..].iter().fold(0u64, |n, b| n << 7 | *b as u64) + if h[5] & 0x10 != 0 { 10 } else { 0 })
-}
-
-/// Whether more ID3 tags follow the first: the tag library reads them all as
-/// one, but saves only the first.
-pub fn later_tags(path: &Path) -> std::io::Result<bool> {
-    if !is_mp3(path) {
-        return Ok(false);
-    }
-    let mut f = storage::open(path)?;
-    let mut head = [0; 10];
-    let Some(size) = f.read_exact(&mut head).ok().and_then(|_| id3(&head)) else { return Ok(false) };
-    let rest = bytes_from(&mut f, size, |d| d.iter().any(|b| *b != 0))?;
-    let room = rest.iter().take_while(|b| **b == 0).count();
-    Ok(id3(&rest[room..]).is_some())
 }
 
 /// How many bytes come before where the file really starts.
@@ -180,43 +146,6 @@ fn cut_front(path: &Path, junk: usize) -> std::io::Result<()> {
     new.replace(path)
 }
 
-/// Where the tag ends and where the sound starts, when something else is in
-/// between.
-fn stray(path: &Path) -> std::io::Result<Option<(u64, u64)>> {
-    if !is_mp3(path) {
-        return Ok(None);
-    }
-    let mut f = storage::open(path)?;
-    let mut head = [0; 10];
-    if f.read_exact(&mut head).is_err() {
-        return Ok(None);
-    }
-    // A footer (0x10) comes after the tag: left alone.
-    let Some(size) = id3(&head).filter(|_| head[5] & 0x10 == 0) else { return Ok(None) };
-    let rest = bytes_from(&mut f, size, |d| frame(d, 0).is_some())?;
-    if frame(&rest, 0).is_some() {
-        return Ok(None);
-    }
-    // Room, and more tags, are passed whole: a picture in a tag could have
-    // what looks like sound in it.
-    let mut at = 0;
-    loop {
-        while rest.get(at) == Some(&0) {
-            at += 1;
-        }
-        match id3(&rest[at..]) {
-            Some(n) => at += n as usize,
-            None => break,
-        }
-    }
-    let Some(sound) = (at..rest.len()).find(|i| frame(&rest, *i).is_some()) else { return Ok(None) };
-    // Little room, and only room: read past.
-    if sound < SKIPPED && rest[..sound].iter().all(|b| *b == 0) {
-        return Ok(None);
-    }
-    Ok(Some((size, size + sound as u64)))
-}
-
 /// The length of the MPEG audio frame at `at` when one starts there and the
 /// next follows it: one alone can be chance.
 fn frame(data: &[u8], at: usize) -> Option<usize> {
@@ -260,145 +189,33 @@ fn adts(data: &[u8], at: usize) -> Option<usize> {
 }
 
 /// The frame length in an ADTS header (7 bytes); `None` when it isn't one.
-pub(crate) fn adts_length(h: &[u8]) -> Option<usize> {
+fn adts_length(h: &[u8]) -> Option<usize> {
     let ok = h[0] == 0xff && h[1] & 0xf6 == 0xf0 && (h[2] >> 2) & 0xf < 13;
     let len = ((h[3] as usize & 3) << 11) | (h[4] as usize) << 3 | (h[5] as usize) >> 5;
     (ok && len >= 7).then_some(len)
 }
 
-fn synchsafe(n: u64) -> [u8; 4] {
-    [(n >> 21) as u8 & 0x7f, (n >> 14) as u8 & 0x7f, (n >> 7) as u8 & 0x7f, n as u8 & 0x7f]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use halo_tags::{Field, Value};
-
-    /// An ID3v2.4 tag with a title, `between` after it, then a second of sound.
-    fn song(path: &Path, between: &[u8]) -> Vec<u8> {
-        let title = b"\x03Mine";
-        let mut tag = b"TIT2".to_vec();
-        tag.extend(synchsafe(title.len() as u64));
-        tag.extend([0, 0]);
-        tag.extend(title);
-        let mut out = b"ID3\x04\x00\x00".to_vec();
-        out.extend(synchsafe(tag.len() as u64));
-        out.extend(tag);
-        out.extend(between);
-        let mut sound = Vec::new();
-        for i in 0..40u8 {
-            // MPEG 1 layer III, 128 kbps, 44.1 kHz: 417 bytes each.
-            let mut f = vec![0xff, 0xfb, 0x90, 0x64];
-            f.resize(417, i);
-            sound.extend(f);
-        }
-        out.extend(&sound);
-        std::fs::write(path, out).unwrap();
-        sound
-    }
 
     #[test]
-    fn stray_bytes_become_room_in_the_tag() {
+    fn junk_in_front_is_cut_off_and_nothing_else() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("a.mp3");
-        let p_str = p.to_str().unwrap();
-        // What was left of a longer ID3v2.3 tag.
-        let mut left = b"TYER\x00\x00\x00\x05\x00\x00\x001988TPE1\x00\x00\x00\x03\x00\x00\x00Me".to_vec();
-        left.resize(1300, 0);
-        // Past where the library looks for the sound (1 KB), even with a frame
-        // start by chance in it.
-        left[1100..1104].copy_from_slice(&[0xff, 0xfb, 0x90, 0x64]);
-        let sound = song(&p, &left);
-        assert!(halo_tags::write(p_str, &[(Field::Album, Value::Text(Some("X".into())))]).is_err(), "the library can't save it");
-        let before = std::fs::read(&p).unwrap();
-        repair(&p).unwrap();
-        let after = std::fs::read(&p).unwrap();
-        assert_eq!(before.len(), after.len());
-        assert!(after.ends_with(&sound), "the sound is untouched");
-        assert_eq!(halo_tags::read(p_str).unwrap().title.as_deref(), Some("Mine"));
-        halo_tags::write(p_str, &[(Field::Album, Value::Text(Some("X".into())))]).unwrap();
-        let tags = halo_tags::read(p_str).unwrap();
-        assert_eq!((tags.title.as_deref(), tags.album.as_deref()), (Some("Mine"), Some("X")));
-        assert!(std::fs::read(&p).unwrap().ends_with(&sound));
-        // Once right, left alone.
-        assert_eq!(stray(&p).unwrap(), None);
-    }
-
-    /// Saved as Tagsmith saves: the title stays the one shown before, the new
-    /// album is there, the sound is the same.
-    fn saves(p: &Path, sound: &[u8]) {
-        let p_str = p.to_str().unwrap();
-        let shown = halo_tags::read(p_str).unwrap().title;
-        let dir = p.parent().unwrap().join("covers");
-        let saving = crate::edit::Saving::within(&dir);
-        let c = crate::edit::Change { path: p.into(), fields: vec![(Field::Album, Value::Text(Some("X".into())))], ..Default::default() };
-        let out = crate::edit::apply(&[c], &saving, &crate::folder::Progress::default());
-        assert!(out.failed.is_empty(), "{:?}", out.failed);
-        let tags = halo_tags::read(p_str).unwrap();
-        assert_eq!((tags.title, tags.album.as_deref()), (shown, Some("X")), "{p:?}");
-        assert!(std::fs::read(p).unwrap().ends_with(sound), "the sound is the same");
-        assert_eq!((stray(p).unwrap(), junk_before(p).unwrap(), later_tags(p).unwrap()), (None, None, false));
-    }
-
-    #[test]
-    fn a_second_tag_long_room_and_junk_in_front() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("a.mp3");
-        // A second tag, whose title isn't the one shown.
-        let mut second = b"ID3\x03\x00\x00\x00\x00\x00\x13TIT2\x00\x00\x00\x09\x00\x00\x00Old Name".to_vec();
-        second.extend([0; 40]);
-        let sound = song(&p, &second);
-        saves(&p, &sound);
-        // More room than is looked past.
-        let sound = song(&p, &[0; 3000]);
-        assert!(halo_tags::write(p.to_str().unwrap(), &[(Field::Album, Value::Text(Some("X".into())))]).is_err());
-        saves(&p, &sound);
-        // Junk before the tag, more than is looked past.
-        let sound = song(&p, &[]);
-        let file = std::fs::read(&p).unwrap();
+        // MPEG 1 layer III, 128 kbps, 44.1 kHz: 417 bytes each.
+        let sound: Vec<u8> = (0..40u8).flat_map(|i| [vec![0xff, 0xfb, 0x90, 0x64], vec![i; 413]].concat()).collect();
+        let file = [b"ID3\x04\0\0\0\0\0\x0fTIT2\0\0\0\x05\0\0\x03Mine".as_slice(), &sound].concat();
         std::fs::write(&p, [vec![7; 2000], file.clone()].concat()).unwrap();
+        assert!(problem(&p).is_some());
         repair(&p).unwrap();
-        assert_eq!(std::fs::read(&p).unwrap(), file, "only the junk went");
-        saves(&p, &sound);
-    }
-
-    #[test]
-    fn right_files_are_left_alone() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("a.mp3");
-        for between in [&[][..], &[0; 500][..]] {
-            song(&p, between);
-            assert_eq!(stray(&p).unwrap(), None);
-        }
+        assert_eq!(std::fs::read(&p).unwrap(), file);
+        // Once right, left alone.
+        assert!(problem(&p).is_none());
+        repair(&p).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), file);
         // Not knowing where the sound is: no change.
-        std::fs::write(&p, b"ID3\x04\x00\x00\x00\x00\x00\x05TYER\x00junk junk").unwrap();
-        assert_eq!(stray(&p).unwrap(), None);
-        assert_eq!(stray(&dir.path().join("a.flac")).unwrap(), None);
-    }
-
-    /// The user's own files, copied: `TAGSMITH_MP3=/copy/of/a.mp3`.
-    #[test]
-    #[ignore]
-    fn a_real_file() {
-        let p = std::path::PathBuf::from(std::env::var("TAGSMITH_MP3").unwrap());
-        let p_str = p.to_str().unwrap();
-        let before = std::fs::read(&p).unwrap();
-        let found = stray(&p).unwrap();
-        println!("{p:?}: stray {found:?}");
-        let (_, sound) = found.unwrap();
-        assert!(halo_tags::write(p_str, &[(Field::Comment, Value::Text(Some("x".into())))]).is_err());
-        repair(&p).unwrap();
-        let old = halo_tags::read(p_str).unwrap();
-        halo_tags::write(p_str, &[(Field::Comment, Value::Text(Some("x".into())))]).unwrap();
-        let new = halo_tags::read(p_str).unwrap();
-        assert_eq!((old.title, old.artists, old.album), (new.title.clone(), new.artists.clone(), new.album.clone()));
-        println!("title {:?}", new.title);
-        // The sound, wherever the new tag put it, is the same (but for an
-        // ID3v1 tag at the very end).
-        let after = std::fs::read(&p).unwrap();
-        let tail = &before[sound as usize..before.len() - 128];
-        let at = after.windows(64).position(|w| w == &tail[..64]).expect("the sound is there");
-        assert_eq!(&after[at..at + tail.len()], tail);
+        std::fs::write(&p, b"junk junk").unwrap();
+        assert!(problem(&p).is_none());
     }
 }

@@ -336,7 +336,6 @@ pub enum Opt {
     TidyNames(bool),
     NameHints(bool),
     Suggestions(bool),
-    Mend(bool),
     LookForUpdates(bool),
     PreviewUpdates(bool),
     /// The TMDB key field.
@@ -1369,7 +1368,6 @@ impl App {
                     Opt::TidyNames(on) => s.tidy_names = on,
                     Opt::NameHints(on) => s.name_hints = on,
                     Opt::Suggestions(on) => s.show_suggestions = on,
-                    Opt::Mend(on) => s.mend = on,
                     Opt::LookForUpdates(on) => s.look_for_updates = on,
                     Opt::PreviewUpdates(on) => {
                         (s.preview_updates, s.last_look) = (on, 0);
@@ -1606,7 +1604,7 @@ impl App {
         let label = if matches!(written, Written::Undo(..)) { "Restoring" } else { "Saving" };
         self.job = Some(Job { label, quiet: false, progress: progress.clone() });
         let video = if self.settings.video_direct { SaveMode::Direct } else { SaveMode::Copy };
-        let saving = Saving { covers: self.covers.clone(), journals: self.journals.clone(), video, mend: self.settings.mend };
+        let saving = Saving { covers: self.covers.clone(), journals: self.journals.clone(), video };
         let paths: Vec<PathBuf> = changes.iter().map(|c| c.path.clone()).collect();
         let now = self.player.now();
         let held = now.path.filter(|p| paths.contains(p));

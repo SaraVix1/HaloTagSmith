@@ -495,11 +495,6 @@ fn settings_page(app: &App) -> El<'_> {
         ]
         .spacing(6),
     ));
-    col = col.push(setting(
-        "Mend damaged files",
-        "Junk that other programs left around the sound, or old tag leftovers, are cut off while saving, so these files can be saved. The sound isn't changed.",
-        switch(s.mend, Opt::Mend),
-    ));
 
     col = col.push(section("Online", "Covers and posters found online."));
     col = col.push(setting(

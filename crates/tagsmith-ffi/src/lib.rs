@@ -234,7 +234,7 @@ impl Session {
             let mut i = self.lock();
             i.progress = Arc::default();
             let video = if i.settings.video_direct { SaveMode::Direct } else { SaveMode::Copy };
-            let saving = Saving { covers: self.covers(), journals: self.files.join("journals"), video, mend: i.settings.mend };
+            let saving = Saving { covers: self.covers(), journals: self.files.join("journals"), video };
             (saving, i.progress.clone())
         };
         let outcome = edit::apply(&changes, &saving, &progress);
@@ -1310,7 +1310,6 @@ impl Session {
             name_hints: s.name_hints,
             show_suggestions: s.show_suggestions,
             video_direct: s.video_direct,
-            mend: s.mend,
             cover_language: s.cover_language.to_string(),
             imdb_in_name: s.imdb_in_name,
             tmdb_key: s.tmdb_key.clone(),
@@ -1339,7 +1338,6 @@ impl Session {
         s.name_hints = o.name_hints;
         s.show_suggestions = o.show_suggestions;
         s.video_direct = o.video_direct;
-        s.mend = o.mend;
         s.cover_language = language(&o.cover_language);
         s.imdb_in_name = o.imdb_in_name;
         s.tmdb_key = o.tmdb_key.trim().into();

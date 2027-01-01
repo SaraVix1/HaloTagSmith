@@ -352,12 +352,15 @@ pub(crate) fn with_path<T>(path: &str, f: impl FnOnce(&str) -> std::result::Resu
 }
 
 /// The same for `f` that reads tags: the copy has little of the sound.
-/// `file` is the file, opened.
-pub(crate) fn with_tags<T>(path: &str, file: &mut File, f: impl Fn(&str) -> std::result::Result<T, String>) -> std::result::Result<T, String> {
+pub(crate) fn with_tags<T>(path: &str, f: impl Fn(&str) -> std::result::Result<T, String>) -> std::result::Result<T, String> {
     let p = Path::new(path);
+    // Opened once for everything: that is slow on Android.
+    let file = &mut open(p).map_err(|e| e.to_string())?;
     if !of(p).on_disk() {
         let mut tmp = copy_for(p).map_err(|e| e.to_string())?;
-        if crate::glance::copy(file, &crate::folder::ext(p), tmp.as_file_mut()).is_ok_and(|done| done) {
+        // (Damaged tags need the whole file: what belongs to them may be anywhere.)
+        let some = crate::glance::copy(file, &crate::folder::ext(p), tmp.as_file_mut()).is_ok_and(|done| done);
+        if some && halo_tags::healthy(tmp.path()) {
             if let Some(Ok(t)) = tmp.path().to_str().map(&f) {
                 return Ok(t);
             }

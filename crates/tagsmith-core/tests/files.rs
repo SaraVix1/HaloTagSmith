@@ -132,7 +132,7 @@ fn malformed_dates_can_be_read_and_edited() {
     let dir = tempfile::tempdir().unwrap();
     let cases: [(&[u8], _, &[u8]); 5] = [
         (b"2024-10-2\0", Some(2024), b"2024-10-02"),
-        (b"2024-10-02", Some(2024), b"2024-10-02"), // Read, but dropped, by the library.
+        (b"2024-10-02", Some(2024), b"2024-10-02"),
         (b"2025-05-23\x002025-05-23\0", Some(2025), b"2025-05-23"),
         (b"2024\x002024\0", Some(2024), b"2024"),
         (b"143\0", None, b""),
@@ -141,8 +141,6 @@ fn malformed_dates_can_be_read_and_edited() {
         let p = dir.path().join(format!("{i}.mp3"));
         mp3_with_date(&p, date);
         let before = std::fs::read(&p).unwrap();
-        let library = halo_tags::read(p.to_str().unwrap());
-        assert!(library.map_or(true, |t| t.year.is_none()), "the library reads {date:?} by now");
         let e = tagsmith_core::folder::Entry::load(p.clone()).unwrap();
         assert_eq!((e.error.as_deref(), e.is_book(), e.tags.year), (None, true, year), "{date:?}");
         assert_eq!(std::fs::read(&p).unwrap(), before, "reading changes nothing");
