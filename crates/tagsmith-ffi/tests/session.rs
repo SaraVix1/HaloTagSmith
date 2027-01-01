@@ -86,6 +86,18 @@ impl FolderAccess for Picked {
 /// the same time: one that changes them runs alone.
 static SEPARATORS: RwLock<()> = RwLock::new(());
 
+/// One cache for all tests: there is one for the whole app. Prepared only
+/// once, as there: that empties it, and another test may be reading from it.
+fn cache() -> String {
+    static CACHE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let prepared = || {
+        let cache = std::env::temp_dir().join("tagsmith-ffi-tests").to_str().unwrap().to_string();
+        prepare(AppFolders { files: cache.clone(), cache: cache.clone() });
+        cache
+    };
+    CACHE.get_or_init(prepared).clone()
+}
+
 /// Kept until the test is over.
 enum Turn {
     Shared { _lock: RwLockReadGuard<'static, ()> },
@@ -116,10 +128,7 @@ impl Phone {
     /// The app starts.
     fn start(&self) -> Arc<Session> {
         let own = |n: &str| self.own.path().join(n).to_str().unwrap().to_string();
-        // One cache for all tests: there is one for the whole app.
-        let cache = std::env::temp_dir().join("tagsmith-ffi-tests");
-        let folders = AppFolders { files: own("files"), cache: cache.to_str().unwrap().into() };
-        prepare(folders.clone());
+        let folders = AppFolders { files: own("files"), cache: cache() };
         let s = Session::new(folders);
         let real = self.music.path().to_path_buf();
         s.mount(self.under.clone(), Arc::new(Picked { under: self.under.clone(), real, next: AtomicU32::new(0) }));
@@ -408,6 +417,8 @@ fn separators_and_real_folder_names() {
 /// (Without asking GitHub: a build of one's own doesn't look by itself.)
 #[test]
 fn updates_are_a_choice() {
+    // (The first one prepared is used for the others' files: not this one's.)
+    cache();
     let dir = tempfile::tempdir().unwrap();
     let at = |n: &str| dir.path().join(n).to_string_lossy().into_owned();
     let own = || AppFolders { files: at("files"), cache: at("cache") };
