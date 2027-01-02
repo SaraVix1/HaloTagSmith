@@ -17,7 +17,7 @@ desktop = ["dep:notify", "dep:fs4"]
 # Halo's `dev`; move `rev` to pick up changes made there.
 # How long a file plays; halo-tags is built on it.
 lofty = "0.21"
-halo-tags = { git = "https://github.com/SaraVix1/HaloMusicPlayer", rev = "b02c28577c7e04aa0f37376981b28e5150e7a762" }
+halo-tags = { git = "https://github.com/SaraVix1/HaloMusicPlayer", rev = "2a81aab5e8697b15eae98c542165da8fb30cd0a5" }
 notify = { version = "6", optional = true }
 walkdir = "2"
 # Free disk space, before a video is copied.

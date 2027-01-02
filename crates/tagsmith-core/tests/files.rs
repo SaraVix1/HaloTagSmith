@@ -107,6 +107,41 @@ fn change_and_undo_in_every_format() {
 }
 
 /// An MP3 whose tag has `date` as its TYER frame.
+/// "1/7" is one text in FLAC, OGG and Opus: both numbers are shown, and a new
+/// track number keeps the total.
+#[test]
+fn a_track_number_with_its_total() {
+    let dir = tempfile::tempdir().unwrap();
+    let covers = tempfile::tempdir().unwrap();
+    let made = ["mp3", "flac", "ogg", "opus"].map(|e| {
+        let to = dir.path().join(format!("a.{e}"));
+        let args = ["-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=d=1", "-metadata", "track=1/7", "-metadata", "disc=2/3"];
+        Command::new("ffmpeg").args(args).arg(&to).status().is_ok_and(|s| s.success())
+    });
+    let progress = Progress::default();
+    let all = || {
+        let read = scan(dir.path(), &[], &progress).unwrap();
+        assert_eq!(read.len(), made.iter().filter(|m| **m).count());
+        read
+    };
+    let numbers = |want: [u32; 4]| {
+        for e in all() {
+            let t = &e.tags;
+            assert_eq!([t.track, t.track_total, t.disc, t.disc_total], want.map(Some), "{:?}", e.path);
+        }
+    };
+    numbers([1, 7, 2, 3]);
+    let fields = vec![(Field::Track, Value::Number(Some(4))), (Field::Disc, Value::Number(Some(1)))];
+    let changes: Vec<Change> =
+        all().iter().map(|e| Change { path: e.path.clone(), fields: fields.clone(), ..Default::default() }).collect();
+    let out = edit::apply(&changes, &Saving::within(covers.path()), &progress);
+    assert!(out.failed.is_empty(), "{:?}", out.failed);
+    numbers([4, 7, 1, 3]);
+    let back = edit::apply(&out.undo, &Saving::within(covers.path()), &progress);
+    assert!(back.failed.is_empty(), "{:?}", back.failed);
+    numbers([1, 7, 2, 3]);
+}
+
 fn mp3_with_date(path: &Path, date: &[u8]) {
     let frame = |id: &[u8], text: &[u8]| {
         let mut f = id.to_vec();
