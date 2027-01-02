@@ -1607,7 +1607,7 @@ dependencies = [
 [[package]]
 name = "halo-tags"
 version = "0.1.11"
-source = "git+https://github.com/SaraVix1/HaloMusicPlayer?rev=b02c28577c7e04aa0f37376981b28e5150e7a762#b02c28577c7e04aa0f37376981b28e5150e7a762"
+source = "git+https://github.com/SaraVix1/HaloMusicPlayer?rev=2a81aab5e8697b15eae98c542165da8fb30cd0a5#2a81aab5e8697b15eae98c542165da8fb30cd0a5"
 dependencies = [
  "lofty",
  "serde",
