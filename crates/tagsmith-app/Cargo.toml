@@ -42,6 +42,10 @@ raw-window-handle = "0.6"
 wayland-client = { version = "0.31", features = ["system"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
+# The icon inside the Windows executable (build.rs).
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
 # ── Installers (cargo-packager) ───────────────────────────────────────────────
 # `cargo install cargo-packager --locked`, then from the repo root:
 #   cargo build --release -p halo-tagsmith && cargo packager --release -p halo-tagsmith

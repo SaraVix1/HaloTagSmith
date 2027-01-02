@@ -10,6 +10,7 @@ Add a line under the top heading (the version `dev` carries) with every change a
 - **Track and disc numbers written as "1/7"** in FLAC, OGG and Opus files are shown, with their totals. Changing the number keeps the total.
 - Saving compares the sound before it writes. In rare cases an OGG, Opus, FLAC or MP3 file could be damaged by a save. The producer, engineer, arranger and mixer named in an MP3 also stay; saving used to remove them.
 - Android: the app icon is as large as those of Halo Music and Halo Books beside it.
+- Windows: the desktop shortcut, the Start menu and Explorer show Tagsmith's icon, no longer a blank window.
 
 ## 0.1.4
 
