@@ -53,7 +53,7 @@ fun FileType.icon() = when (this) {
 fun StartPage(model: Model) = Box(Modifier.fillMaxSize(), Alignment.TopCenter) {
     Column(Modifier.widthIn(max = 560.dp).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         Row(Modifier.heightIn(min = 72.dp), verticalAlignment = Alignment.CenterVertically) {
-            Image(painterResource(R.drawable.icon_foreground), null, Modifier.size(64.dp))
+            Image(painterResource(R.drawable.icon_foreground), null, Modifier.size(71.dp))
             Text("Halo Tagsmith", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             IconBtn(Icons.Person, "Names", onClick = model::openKnown)
             IconBtn(Icons.Sliders, "Settings", onClick = model::openSettings)
